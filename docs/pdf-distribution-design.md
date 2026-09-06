@@ -17,6 +17,62 @@
 
 ## 3. アーキテクチャ概要
 
+### 構成図
+
+```mermaid
+flowchart LR
+    subgraph Client["利用者"]
+        Browser["ブラウザ"]
+        Uploader["アップロード者<br/>(AWS CLI/SDK, IAM認証)"]
+    end
+
+    subgraph DNS["DNS"]
+        CF_DNS["Cloudflare<br/>nemoto.click ゾーン"]
+        R53["Route53<br/>xxx.nemoto.click<br/>Hosted Zone"]
+        ACM["ACM証明書<br/>(us-east-1)"]
+    end
+
+    subgraph Edge["配信"]
+        CFront["CloudFront<br/>(OAC)"]
+    end
+
+    subgraph Storage["S3"]
+        WebBucket["WebBucket<br/>(静的サイト)"]
+        DataBucket["DataBucket<br/>objects/*.pdf<br/>manifest.json"]
+    end
+
+    subgraph Compute["Lambda"]
+        LambdaA["issue-upload-url<br/>(Function URL, IAM認証)"]
+        LambdaB["update-manifest"]
+        LambdaC["cleanup-pending"]
+    end
+
+    subgraph Async["非同期処理"]
+        DLQ["SQS DLQ"]
+        Scheduler["EventBridge Scheduler<br/>(1時間毎)"]
+    end
+
+    CF_DNS -- NS委任 --> R53
+    R53 --> ACM
+    ACM --> CFront
+
+    Browser -- "GET /, /manifest.json, /objects/*" --> CFront
+    CFront --> WebBucket
+    CFront --> DataBucket
+
+    Uploader -- "1.title/attributes" --> LambdaA
+    LambdaA -- "2.presigned URL発行<br/>pendingエントリ追加" --> DataBucket
+    LambdaA -- "3.presigned URL返却" --> Uploader
+    Uploader -- "4.PDF本体を直接PUT" --> DataBucket
+
+    DataBucket -- "5.ObjectCreatedイベント" --> LambdaB
+    LambdaB -- "6.pending→confirmed" --> DataBucket
+    LambdaB -- 失敗時 --> DLQ
+
+    Scheduler --> LambdaC
+    LambdaC -- 期限切れpending削除/自己修復 --> DataBucket
+```
+
 ### リソース構成(単一CDKスタック)
 
 | リソース | 役割 |
