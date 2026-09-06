@@ -1,0 +1,179 @@
+# PDF配信システム 設計方針
+
+## 1. 背景・要件
+
+- 約500MBのPDFファイルを複数、S3に配置してWeb経由でダウンロード可能にする
+- 想定アクセス数: 1日20〜30回程度(同一PDFへのアクセスは1日2〜3回程度)
+- PDFのファイル名はランダムな文字列にし、推測しにくくする
+- ランダム文字列 ⇔ タイトル・属性のマッピングを管理する
+- アップロード時に「タイトル」「属性」を付与できる
+- Web側は一覧表示 + ダウンロードのみ(検索・ページング等は不要)
+
+## 2. 配信方式
+
+- S3バケットは非公開のまま、CloudFront + Origin Access Control (OAC) 経由で配信する
+- 理由: 想定トラフィック(月375GB程度)はCloudFrontの恒久無料枠(月1TB + 1,000万リクエスト)に収まり実質無料。S3直接公開だと同トラフィックで月$30程度課金される上、バケットを公開する必要がありセキュリティ的にも劣る
+- PDF自体は一度アップロードしたら不変(ランダム名なので上書きされない)なのでCloudFrontのキャッシュTTLは長くてよい
+
+## 3. アーキテクチャ概要
+
+### リソース構成(単一CDKスタック)
+
+| リソース | 役割 |
+|---|---|
+| S3 `DataBucket` | PDF本体(`objects/{id}.pdf`)と `manifest.json` を格納。非公開、SSE-S3暗号化 |
+| S3 `WebBucket` | 静的サイト(`index.html`, `app.js`, `style.css`)。非公開 |
+| CloudFront Distribution | OAC経由で上記2バケットをオリジンとする単一ディストリビューション |
+| Lambda `issue-upload-url` | presigned PUT URL発行 + manifestにpendingエントリ作成 |
+| Lambda `update-manifest` | S3 ObjectCreatedイベント契機でpending→confirmed |
+| Lambda `cleanup-pending` | EventBridge Schedulerで定期実行、期限切れpendingを削除/自己修復 |
+| SQS Queue | `update-manifest` failure destination(DLQ) |
+| Route53 Hosted Zone | `xxx.nemoto.click`(Cloudflareから委任されたサブドメイン) |
+| ACM Certificate | `xxx.nemoto.click` 用(us-east-1、DNS検証) |
+
+### CloudFrontキャッシュビヘイビア
+
+| パスパターン | オリジン | キャッシュ |
+|---|---|---|
+| `/*`(デフォルト) | WebBucket | 短〜中TTL(例: 5分) |
+| `/objects/*` | DataBucket | 長期TTL(例: 1年、immutable) |
+| `/manifest.json` | DataBucket | CachingDisabled(更新の即時反映を優先。invalidation呼び出しは実装しない) |
+
+## 4. メタデータ管理
+
+- `manifest.json`(S3内の1ファイル)で「ランダムファイル名 → タイトル・属性」を管理する
+- DynamoDBやRDSは現時点では採用しない(規模的にオーバースペック)
+
+### manifest.json スキーマ
+
+```ts
+interface ManifestEntry {
+  id: string;               // ランダムID(32文字hex)
+  key: string;               // "objects/{id}.pdf"
+  title: string;
+  attributes: Record<string, unknown>;
+  status: "pending" | "confirmed";
+  contentType: "application/pdf";
+  size?: number;              // confirmed時に付与(bytes)
+  createdAt: string;          // ISO8601
+  confirmedAt?: string;       // ISO8601
+}
+
+interface Manifest {
+  version: 1;
+  items: ManifestEntry[];
+}
+```
+
+Web側の一覧表示は `status === "confirmed"` のものだけを表示する。
+
+### 属性(attributes)スキーマ(デフォルト案、要最終確認)
+
+| フィールド | 型 | 説明 |
+|---|---|---|
+| `category` | string | 分類 |
+| `tags` | string[] | タグ |
+| `description` | string | 説明文 |
+| `publishedDate` | string (YYYY-MM-DD) | 公開日 |
+
+## 5. アップロードフロー
+
+Lambda同期呼び出しは6MB、API Gatewayは10MBのペイロード上限があり、500MBのPDFは直接Lambda経由で送れないため、以下の2段階Lambda構成にする。
+
+### Lambda-A: `issue-upload-url`
+
+- 認証: **Lambda Function URL + AWS_IAM認証**(AWS CLI/SDKからSigV4署名で呼び出し。公開UIは作らない)
+
+**Input:**
+```json
+{
+  "title": "string (必須)",
+  "attributes": {
+    "category": "string",
+    "tags": ["string"],
+    "description": "string",
+    "publishedDate": "YYYY-MM-DD"
+  }
+}
+```
+
+**処理:**
+1. `title` バリデーション(必須・文字数上限)
+2. `id = crypto.randomBytes(16).toString('hex')`、`key = objects/{id}.pdf`
+3. `manifest.json` をGET(ETag取得)→ `status: "pending"` のエントリを追加 → `PutObject` を `If-Match: <ETag>` 付きで実行。412エラー時は再取得してリトライ(楽観的排他制御)
+4. `PutObjectCommand` に対して `getSignedUrl`(`ContentType: application/pdf`, 有効期限**15分**)でpresigned URL発行
+
+**Output:**
+```json
+{
+  "id": "a1b2c3...",
+  "key": "objects/a1b2c3....pdf",
+  "uploadUrl": "https://...",
+  "expiresIn": 900
+}
+```
+
+5. クライアントはLambdaを経由せず、presigned URLへ直接PUTでPDF本体をS3にアップロードする
+
+### Lambda-B: `update-manifest`
+
+- トリガー: S3 `ObjectCreated:Put`(prefix `objects/`, suffix `.pdf`)
+- 処理: keyから該当エントリを検索 → 既に`confirmed`なら何もしない(べき等)→ `HeadObject`でサイズ取得 → `status: "confirmed"` に更新、`If-Match`で条件付き書き込み(リトライあり)
+- 失敗時: Lambda非同期呼び出しの`onFailure`先をSQS DLQに設定し、検知・再処理できるようにする
+
+### Lambda-C: `cleanup-pending`
+
+- トリガー: EventBridge Scheduler(1時間ごと)
+- 処理: `status: "pending"` かつ `createdAt` から**60分**超過のエントリを対象に、`HeadObject` で実体確認
+  - 実体が存在すれば取りこぼしとして`confirmed`に自己修復
+  - 存在しなければエントリ削除(presigned URL発行のみでアップロードされなかったケース)
+
+## 6. ドメイン・DNS
+
+- CloudFrontに独自ドメイン `xxx.nemoto.click` を割り当てる(`xxx` は着手時に実名を決定)
+- `nemoto.click` は現在Cloudflareが権威DNS(NS: `ophelia.ns.cloudflare.com`, `steven.ns.cloudflare.com`)
+- サブドメインを丸ごとAWS管理に寄せるため、**サブドメイン委任(NS delegation)** 方式を採用する
+
+### 手順(CDK本デプロイ前の一度きりの手動作業)
+
+1. Route53にパブリックホストゾーン `xxx.nemoto.click` を作成(コンソール/CLI/CDK)
+2. 払い出された4つのNSレコードを、Cloudflareの `nemoto.click` ゾーンに `NS` レコードとして登録(Name: `xxx`, Value: 4つのAWSネームサーバー)
+3. 委任反映を確認(`dig NS xxx.nemoto.click` などでRoute53のネームサーバーが返ることを確認、数分〜1時間程度)
+4. 委任確認後、CDKで本デプロイ。ACM証明書のDNS検証・CloudFrontへのエイリアスAレコード作成まで全てCDKで自動化される(以降Cloudflareを触る必要はない)
+
+### コスト面の注意
+
+- Route53パブリックホストゾーンは月額$0.50程度の固定費がかかる(クエリ課金はこの規模では無視できる額)
+
+## 7. ディレクトリ構成
+
+```
+repo/
+├── cdk/                      # CDKスタック定義
+├── lambda/
+│   ├── issue-upload-url/     # presigned URL発行
+│   ├── update-manifest/      # S3イベント→manifest更新
+│   └── cleanup-pending/      # 期限切れpendingの掃除
+├── web/                      # 静的サイト(index.html, app.js等)
+└── cdk.json
+```
+
+- CDK/Lambdaの実装言語: TypeScript(Node.jsランタイム)
+- Web: Next.js等は使わず、素のHTML + Vanilla JSで実装(manifest.jsonをfetchして一覧レンダリング、CloudFrontドメイン経由のURLでダウンロードリンクを出す)
+- リージョン: 特に指定がなければ `ap-northeast-1`(CloudFront用ACM証明書のみus-east-1)
+
+## 8. 未確定事項(着手前に最終確認)
+
+| 項目 | 仮の提案値 |
+|---|---|
+| 実際のサブドメイン名 | `xxx.nemoto.click` を実名に置き換え |
+| リソース命名プレフィックス | `pdf-archive`(バケット名・Lambda関数名などに使用) |
+| 属性(attributes)スキーマ | 上記デフォルト案で十分か |
+
+## 9. 実装着手時の作業順序
+
+1. Route53ホストゾーン作成 → CloudflareにNS委任登録 → 反映確認(手動、CDKデプロイ前の前提作業)
+2. CDKスタック実装(S3/CloudFront/Lambda/SQS/EventBridge Scheduler/Route53/ACM)
+3. Lambda実装(issue-upload-url / update-manifest / cleanup-pending)
+4. Web静的ファイル実装
+5. デプロイ・動作確認
