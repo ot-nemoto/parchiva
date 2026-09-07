@@ -5,9 +5,11 @@
   "scripts": {
     "build": "tsc",
     "cdk": "cdk",
-    "lint": "eslint .",
-    "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "lint": "biome lint .",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "check": "biome check .",
+    "check:write": "biome check --write ."
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1127.0",
@@ -16,15 +18,11 @@
     "constructs": "^10.8.1"
   },
   "devDependencies": {
-    "@eslint/js": "^10.0.1",
+    "@biomejs/biome": "2.5.12",
     "@types/aws-lambda": "^8.10.163",
     "@types/node": "^24.13.3",
     "aws-cdk": "^2.1140.0",
-    "eslint": "^10.10.0",
-    "eslint-config-prettier": "^10.1.8",
-    "prettier": "^3.9.6",
     "ts-node": "^10.9.2",
-    "typescript": "^6.0.3",
-    "typescript-eslint": "^8.69.0"
+    "typescript": "^6.0.3"
   }
 }

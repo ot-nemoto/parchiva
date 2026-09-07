@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { App } from "aws-cdk-lib";
-import { PdfArchiveStack } from "../lib/pdf-archive-stack";
 import { NAMING_PREFIX, PRIMARY_REGION } from "../lib/config";
+import { PdfArchiveStack } from "../lib/pdf-archive-stack";
 
 const app = new App();
 
