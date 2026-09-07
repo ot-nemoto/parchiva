@@ -1,5 +1,61 @@
-import { Stack } from "aws-cdk-lib";
+import { RemovalPolicy, Stack, type StackProps } from "aws-cdk-lib";
+import {
+  BlockPublicAccess,
+  Bucket,
+  BucketEncryption,
+} from "aws-cdk-lib/aws-s3";
+import {
+  AwsCustomResource,
+  AwsCustomResourcePolicy,
+  PhysicalResourceId,
+} from "aws-cdk-lib/custom-resources";
+import type { Construct } from "constructs";
+import { NAMING_PREFIX } from "./config";
+
+const INITIAL_MANIFEST = JSON.stringify({ version: 1, items: [] });
 
 export class PdfArchiveStack extends Stack {
-  // Resources are added incrementally per issue (#4 S3, #5 CloudFront/ACM, #6-#8 Lambda).
+  constructor(scope: Construct, id: string, props?: StackProps) {
+    super(scope, id, props);
+
+    const dataBucket = new Bucket(this, "DataBucket", {
+      bucketName: `${NAMING_PREFIX}-data-${this.account}-${this.region}`,
+      encryption: BucketEncryption.S3_MANAGED,
+      blockPublicAccess: BlockPublicAccess.BLOCK_ALL,
+      enforceSSL: true,
+      // Holds original PDFs; never let a stack update/destroy delete real data.
+      removalPolicy: RemovalPolicy.RETAIN,
+    });
+
+    new Bucket(this, "WebBucket", {
+      bucketName: `${NAMING_PREFIX}-web-${this.account}-${this.region}`,
+      blockPublicAccess: BlockPublicAccess.BLOCK_ALL,
+      enforceSSL: true,
+      // Static site assets are regenerated on every deploy (#9), safe to discard.
+      removalPolicy: RemovalPolicy.DESTROY,
+      autoDeleteObjects: true,
+    });
+
+    // Seeds manifest.json once on stack creation only (onUpdate is intentionally
+    // omitted so later `cdk deploy` runs never touch/overwrite live manifest data).
+    // IfNoneMatch guards against clobbering it if the object already exists.
+    new AwsCustomResource(this, "SeedManifest", {
+      onCreate: {
+        service: "S3",
+        action: "putObject",
+        parameters: {
+          Bucket: dataBucket.bucketName,
+          Key: "manifest.json",
+          Body: INITIAL_MANIFEST,
+          ContentType: "application/json",
+          IfNoneMatch: "*",
+        },
+        physicalResourceId: PhysicalResourceId.of("manifest-json-seed"),
+        ignoreErrorCodesMatching: "PreconditionFailed",
+      },
+      policy: AwsCustomResourcePolicy.fromSdkCalls({
+        resources: [dataBucket.arnForObjects("manifest.json")],
+      }),
+    });
+  }
 }
