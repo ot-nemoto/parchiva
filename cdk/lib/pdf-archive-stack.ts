@@ -1,4 +1,7 @@
-import { RemovalPolicy, Stack, type StackProps } from "aws-cdk-lib";
+import { join } from "node:path";
+import { Duration, RemovalPolicy, Stack, type StackProps } from "aws-cdk-lib";
+import { FunctionUrlAuthType } from "aws-cdk-lib/aws-lambda";
+import { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
 import {
   BlockPublicAccess,
   Bucket,
@@ -10,7 +13,7 @@ import {
   PhysicalResourceId,
 } from "aws-cdk-lib/custom-resources";
 import type { Construct } from "constructs";
-import { NAMING_PREFIX } from "./config";
+import { MANIFEST_KEY, NAMING_PREFIX, OBJECTS_PREFIX } from "./config";
 
 const INITIAL_MANIFEST = JSON.stringify({ version: 1, items: [] });
 
@@ -45,7 +48,7 @@ export class PdfArchiveStack extends Stack {
         action: "putObject",
         parameters: {
           Bucket: dataBucket.bucketName,
-          Key: "manifest.json",
+          Key: MANIFEST_KEY,
           Body: INITIAL_MANIFEST,
           ContentType: "application/json",
           IfNoneMatch: "*",
@@ -54,8 +57,32 @@ export class PdfArchiveStack extends Stack {
         ignoreErrorCodesMatching: "PreconditionFailed",
       },
       policy: AwsCustomResourcePolicy.fromSdkCalls({
-        resources: [dataBucket.arnForObjects("manifest.json")],
+        resources: [dataBucket.arnForObjects(MANIFEST_KEY)],
       }),
+    });
+
+    const issueUploadUrlFn = new NodejsFunction(
+      this,
+      "IssueUploadUrlFunction",
+      {
+        functionName: `${NAMING_PREFIX}-issue-upload-url`,
+        entry: join(__dirname, "../../lambda/issue-upload-url/index.ts"),
+        handler: "handler",
+        timeout: Duration.seconds(10),
+        memorySize: 256,
+        environment: {
+          DATA_BUCKET_NAME: dataBucket.bucketName,
+        },
+      },
+    );
+    // grantRead+grantPut (not grantReadWrite) so this function can't delete manifest.json.
+    dataBucket.grantRead(issueUploadUrlFn, MANIFEST_KEY);
+    dataBucket.grantPut(issueUploadUrlFn, MANIFEST_KEY);
+    dataBucket.grantPut(issueUploadUrlFn, `${OBJECTS_PREFIX}*`);
+
+    // AWS_IAM auth: only SigV4-signed requests (AWS CLI/SDK) can call this; no public UI.
+    issueUploadUrlFn.addFunctionUrl({
+      authType: FunctionUrlAuthType.AWS_IAM,
     });
   }
 }
