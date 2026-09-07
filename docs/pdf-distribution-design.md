@@ -48,7 +48,7 @@ flowchart LR
 
     subgraph Async["非同期処理"]
         DLQ["SQS DLQ"]
-        Scheduler["EventBridge Scheduler<br/>(1時間毎)"]
+        Operator["運用者<br/>(手動実行, AWS CLI)"]
     end
 
     CF_DNS -- "検証用CNAME(手動)" --> ACM
@@ -68,7 +68,7 @@ flowchart LR
     LambdaB -- "6.pending→confirmed" --> DataBucket
     LambdaB -- 失敗時 --> DLQ
 
-    Scheduler --> LambdaC
+    Operator -- "aws lambda invoke" --> LambdaC
     LambdaC -- 期限切れpending削除/自己修復 --> DataBucket
 ```
 
@@ -81,7 +81,7 @@ flowchart LR
 | CloudFront Distribution | OAC経由で上記2バケットをオリジンとする単一ディストリビューション |
 | Lambda `issue-upload-url` | presigned PUT URL発行 + manifestにpendingエントリ作成 |
 | Lambda `update-manifest` | S3 ObjectCreatedイベント契機でpending→confirmed |
-| Lambda `cleanup-pending` | EventBridge Schedulerで定期実行、期限切れpendingを削除/自己修復 |
+| Lambda `cleanup-pending` | 運用者がAWS CLIで手動実行、期限切れpendingを削除/自己修復(定期実行は不要。取りこぼしが頻発するようなら将来EventBridge Scheduler化を検討) |
 | SQS Queue | `update-manifest` failure destination(DLQ) |
 | ACM Certificate | `pdf.nemoto.click` 用(us-east-1、DNS検証。Route53 Hosted Zoneは使わずCloudflareへの手動CNAME登録で検証) |
 
@@ -179,7 +179,8 @@ Lambda同期呼び出しは6MB、API Gatewayは10MBのペイロード上限が�
 
 ### Lambda-C: `cleanup-pending`
 
-- トリガー: EventBridge Scheduler(1時間ごと)
+- トリガー: なし(定期実行はせず、運用者が必要な時に`aws lambda invoke`で手動実行)
+  - 理由: `update-manifest`のS3イベント駆動が正規の確認経路であり、`cleanup-pending`はごく稀な取りこぼしに対するセーフティネットに過ぎない。放置された`pending`エントリはWeb一覧(`confirmed`のみ表示)に影響せず実害もないため、常時稼働のスケジューラは過剰。取りこぼしが頻発するようなら将来EventBridge Schedulerでの定期実行化を検討する
 - 処理: `status: "pending"` かつ `createdAt` から**60分**超過のエントリを対象に、`HeadObject` で実体確認
   - 実体が存在すれば取りこぼしとして`confirmed`に自己修復
   - 存在しなければエントリ削除(presigned URL発行のみでアップロードされなかったケース)
@@ -230,7 +231,7 @@ repo/
 
 ## 9. 実装着手時の作業順序
 
-1. CDKスタック実装(S3/CloudFront/Lambda/SQS/EventBridge Scheduler/ACM)
+1. CDKスタック実装(S3/CloudFront/Lambda/SQS/ACM)
 2. `cdk deploy`実行 → ACM証明書検証待ちのタイミングでCloudflareに検証用CNAMEを手動登録 → 証明書発行後デプロイ継続
 3. CloudFront DistributionドメインへのCNAMEをCloudflareに手動登録 → 反映確認
 4. Lambda実装(issue-upload-url / update-manifest / cleanup-pending)
