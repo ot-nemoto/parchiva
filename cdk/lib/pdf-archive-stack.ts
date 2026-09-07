@@ -225,9 +225,11 @@ export class PdfArchiveStack extends Stack {
       sources: [Source.asset(join(__dirname, "../../web"))],
       destinationBucket: webBucket,
       // The web cache policy's TTL is short (5min) but invalidating on every
-      // deploy means an operator sees their own changes immediately.
+      // deploy means an operator sees their own changes immediately. Scoped
+      // to just the deployed web/ paths (not "/*") so this never touches
+      // objects/*, which is deliberately cached for 365 days as immutable.
       distribution,
-      distributionPaths: ["/*"],
+      distributionPaths: ["/", "/index.html", "/app.js", "/style.css"],
     });
   }
 }

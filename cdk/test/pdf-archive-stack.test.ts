@@ -291,7 +291,7 @@ test("requests to the bare domain serve index.html instead of 403ing", () => {
   );
 });
 
-test("web/ deploys to WebBucket and invalidates the whole distribution", () => {
+test("web/ deploys to WebBucket and invalidates only the deployed web paths (not objects/*)", () => {
   const template = synthTemplate();
 
   template.hasResourceProperties(
@@ -303,7 +303,7 @@ test("web/ deploys to WebBucket and invalidates the whole distribution", () => {
       DistributionId: Match.objectLike({
         Ref: Match.stringLikeRegexp("Distribution"),
       }),
-      DistributionPaths: ["/*"],
+      DistributionPaths: ["/", "/index.html", "/app.js", "/style.css"],
     }),
   );
 });

@@ -9,13 +9,17 @@ async function main() {
   const list = document.getElementById("list");
   const status = document.getElementById("status");
 
-  let manifest;
+  let items;
   try {
     const response = await fetch("/manifest.json", { cache: "no-store" });
     if (!response.ok) {
       throw new Error(`manifest.json fetch failed: ${response.status}`);
     }
-    manifest = await response.json();
+    const manifest = await response.json();
+    if (!Array.isArray(manifest.items)) {
+      throw new Error("manifest.json has no items array");
+    }
+    items = manifest.items.filter((item) => item.status === "confirmed");
   } catch (error) {
     console.error(error);
     showStatus(
@@ -24,8 +28,6 @@ async function main() {
     );
     return;
   }
-
-  const items = manifest.items.filter((item) => item.status === "confirmed");
 
   if (items.length === 0) {
     showStatus(status, "登録されているPDFはまだありません。");
@@ -38,7 +40,14 @@ async function main() {
 }
 
 function byCreatedAtDesc(a, b) {
-  return Date.parse(b.createdAt) - Date.parse(a.createdAt);
+  return parsedTimeOrOldest(b.createdAt) - parsedTimeOrOldest(a.createdAt);
+}
+
+function parsedTimeOrOldest(dateString) {
+  // Date.parse returns NaN for a missing/malformed createdAt; treat that as
+  // "oldest" instead of leaving it in an arbitrary sort position.
+  const time = Date.parse(dateString);
+  return Number.isNaN(time) ? -Infinity : time;
 }
 
 function renderItem(item) {
@@ -59,10 +68,23 @@ function renderItem(item) {
   link.className = "item-download";
   link.href = `/${item.key}`;
   link.textContent = "ダウンロード";
-  link.setAttribute("download", "");
+  // Without a filename, browsers save using the URL's random S3 key instead
+  // of something the visitor can recognize later.
+  link.setAttribute("download", toDownloadFilename(item.title));
   li.appendChild(link);
 
   return li;
+}
+
+function toDownloadFilename(title) {
+  // Strip characters that are unsafe (or reserved) in file names across
+  // common OSes, and collapse the rest so a downloaded file always ends up
+  // with a sane, recognizable name.
+  const sanitized = title
+    .replace(/[\\/:*?"<>|]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return `${sanitized || "document"}.pdf`;
 }
 
 function renderAttributes(attributes) {
@@ -94,7 +116,16 @@ function formatAttributeValue(value) {
   if (Array.isArray(value)) {
     return value.join(", ");
   }
-  return String(value);
+  if (
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean"
+  ) {
+    return String(value);
+  }
+  // A non-primitive, non-array value (e.g. an unexpectedly nested object)
+  // would otherwise render as the unhelpful literal "[object Object]".
+  return JSON.stringify(value);
 }
 
 function showStatus(statusEl, message) {
