@@ -128,3 +128,53 @@ test("update-manifest is triggered by S3 ObjectCreated:Put under objects/*.pdf",
   assert.match(config, /"Name":"prefix","Value":"objects\/"/);
   assert.match(config, /"Name":"suffix","Value":"\.pdf"/);
 });
+
+test("cleanup-pending has no trigger (no Function URL, EventInvokeConfig, or S3 notification target) and no delete permission", () => {
+  const template = synthTemplate();
+
+  const functionUrls = template.findResources("AWS::Lambda::Url");
+  const eventInvokeConfigs = template.findResources(
+    "AWS::Lambda::EventInvokeConfig",
+    {
+      Properties: Match.objectLike({
+        FunctionName: Match.objectLike({
+          Ref: Match.stringLikeRegexp("CleanupPendingFunction"),
+        }),
+      }),
+    },
+  );
+  assert.equal(
+    Object.keys(eventInvokeConfigs).length,
+    0,
+    "cleanup-pending must not have an async-invoke config (it isn't invoked asynchronously by anything)",
+  );
+
+  for (const url of Object.values(functionUrls)) {
+    assert.doesNotMatch(
+      JSON.stringify(url.Properties.TargetFunctionArn),
+      /CleanupPendingFunction/,
+      "cleanup-pending must not have a Function URL - manual aws lambda invoke only",
+    );
+  }
+
+  const notifications = template.findResources("Custom::S3BucketNotifications");
+  const [notification] = Object.values(notifications);
+  assert.doesNotMatch(
+    JSON.stringify(notification.Properties.NotificationConfiguration),
+    /CleanupPendingFunction/,
+    "cleanup-pending must not be wired to any S3 event notification",
+  );
+
+  const policies = template.findResources("AWS::IAM::Policy", {
+    Properties: Match.objectLike({
+      PolicyName: Match.stringLikeRegexp("CleanupPendingFunction"),
+    }),
+  });
+  const [policy] = Object.values(policies);
+  const actions = JSON.stringify(policy.Properties.PolicyDocument.Statement);
+  assert.doesNotMatch(
+    actions,
+    /DeleteObject/,
+    "cleanup-pending must not be granted s3:DeleteObject*",
+  );
+});

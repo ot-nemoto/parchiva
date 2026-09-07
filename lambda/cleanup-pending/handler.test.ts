@@ -6,7 +6,7 @@ import type { Manifest, ManifestEntry } from "../common/manifest";
 import { createHandler } from "./handler";
 
 const HOUR_MS = 60 * 60 * 1000;
-const STALE_CREATED_AT = new Date(Date.now() - 2 * HOUR_MS).toISOString();
+const STALE_CREATED_AT = new Date(Date.now() - 25 * HOUR_MS).toISOString();
 const FRESH_CREATED_AT = new Date().toISOString();
 
 function makeEntry(
@@ -34,6 +34,7 @@ type HeadOutcome =
 function makeFakeS3(
   initialManifest: Manifest,
   headOutcomes: Record<string, HeadOutcome>,
+  options: { alwaysConflictOnPut?: boolean } = {},
 ) {
   let manifest = initialManifest;
   let etag = "etag-0";
@@ -51,7 +52,7 @@ function makeFakeS3(
       }
       if (command.constructor.name === "PutObjectCommand") {
         putCalls.push(command.input);
-        if (command.input.IfMatch !== etag) {
+        if (options.alwaysConflictOnPut || command.input.IfMatch !== etag) {
           const error = new Error("precondition failed");
           error.name = "PreconditionFailed";
           throw error;
@@ -169,5 +170,45 @@ test("a HeadObject failure for one entry doesn't block others, but the invocatio
     brokenEntry?.status,
     "pending",
     "the entry whose HeadObject failed should be left untouched",
+  );
+});
+
+test("an entry with an unparseable createdAt is treated as stale rather than permanently exempt", async () => {
+  const { s3, getManifest } = makeFakeS3(
+    {
+      version: 1,
+      items: [makeEntry("bad-date", { createdAt: "not-a-real-date" })],
+    },
+    { "objects/bad-date.pdf": { found: false } },
+  );
+
+  const result = await createHandler(s3, "test-bucket")();
+
+  assert.deepEqual(result, { confirmed: 0, deleted: 1 });
+  assert.deepEqual(getManifest().items, []);
+});
+
+test("a manifest write failure and HeadObject failures are both surfaced together", async () => {
+  const { s3 } = makeFakeS3(
+    { version: 1, items: [makeEntry("ok"), makeEntry("broken")] },
+    {
+      "objects/ok.pdf": { found: true, size: 10 },
+      "objects/broken.pdf": {
+        error: Object.assign(new Error("access denied"), {
+          name: "AccessDenied",
+        }),
+      },
+    },
+    { alwaysConflictOnPut: true },
+  );
+
+  await assert.rejects(
+    () => createHandler(s3, "test-bucket")(),
+    (error: unknown) => {
+      assert.ok(error instanceof AggregateError);
+      // One error from updateManifest exhausting its retries, plus the HeadObject failure.
+      assert.equal(error.errors.length, 2);
+      return true;
+    },
   );
 });
