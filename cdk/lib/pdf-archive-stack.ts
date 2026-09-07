@@ -119,5 +119,27 @@ export class PdfArchiveStack extends Stack {
       new LambdaDestination(updateManifestFn),
       { prefix: OBJECTS_PREFIX, suffix: ".pdf" },
     );
+
+    // Manual maintenance only (`aws lambda invoke`) - no schedule/trigger.
+    // update-manifest's S3 event is the real confirmation path; this just
+    // backstops rare misses, and stale pending entries are otherwise
+    // harmless (see docs/pdf-distribution-design.md section 5).
+    const cleanupPendingFn = new NodejsFunction(
+      this,
+      "CleanupPendingFunction",
+      {
+        functionName: `${NAMING_PREFIX}-cleanup-pending`,
+        entry: join(__dirname, "../../lambda/cleanup-pending/index.ts"),
+        handler: "handler",
+        timeout: Duration.seconds(30),
+        memorySize: 256,
+        environment: {
+          DATA_BUCKET_NAME: dataBucket.bucketName,
+        },
+      },
+    );
+    dataBucket.grantRead(cleanupPendingFn, `${OBJECTS_PREFIX}*`); // HeadObject
+    dataBucket.grantRead(cleanupPendingFn, MANIFEST_KEY);
+    dataBucket.grantPut(cleanupPendingFn, MANIFEST_KEY);
   }
 }
