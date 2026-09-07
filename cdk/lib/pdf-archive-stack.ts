@@ -1,4 +1,7 @@
-import { RemovalPolicy, Stack, type StackProps } from "aws-cdk-lib";
+import { join } from "node:path";
+import { Duration, RemovalPolicy, Stack, type StackProps } from "aws-cdk-lib";
+import { FunctionUrlAuthType } from "aws-cdk-lib/aws-lambda";
+import { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
 import {
   BlockPublicAccess,
   Bucket,
@@ -56,6 +59,30 @@ export class PdfArchiveStack extends Stack {
       policy: AwsCustomResourcePolicy.fromSdkCalls({
         resources: [dataBucket.arnForObjects("manifest.json")],
       }),
+    });
+
+    const issueUploadUrlFn = new NodejsFunction(
+      this,
+      "IssueUploadUrlFunction",
+      {
+        functionName: `${NAMING_PREFIX}-issue-upload-url`,
+        entry: join(__dirname, "../../lambda/issue-upload-url/index.ts"),
+        handler: "handler",
+        timeout: Duration.seconds(10),
+        memorySize: 256,
+        environment: {
+          DATA_BUCKET_NAME: dataBucket.bucketName,
+        },
+      },
+    );
+    // grantRead+grantPut (not grantReadWrite) so this function can't delete manifest.json.
+    dataBucket.grantRead(issueUploadUrlFn, "manifest.json");
+    dataBucket.grantPut(issueUploadUrlFn, "manifest.json");
+    dataBucket.grantPut(issueUploadUrlFn, "objects/*");
+
+    // AWS_IAM auth: only SigV4-signed requests (AWS CLI/SDK) can call this; no public UI.
+    issueUploadUrlFn.addFunctionUrl({
+      authType: FunctionUrlAuthType.AWS_IAM,
     });
   }
 }
