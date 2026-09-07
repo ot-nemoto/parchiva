@@ -290,3 +290,20 @@ test("requests to the bare domain serve index.html instead of 403ing", () => {
     }),
   );
 });
+
+test("web/ deploys to WebBucket and invalidates the whole distribution", () => {
+  const template = synthTemplate();
+
+  template.hasResourceProperties(
+    "Custom::CDKBucketDeployment",
+    Match.objectLike({
+      DestinationBucketName: Match.objectLike({
+        Ref: Match.stringLikeRegexp("WebBucket"),
+      }),
+      DistributionId: Match.objectLike({
+        Ref: Match.stringLikeRegexp("Distribution"),
+      }),
+      DistributionPaths: ["/*"],
+    }),
+  );
+});

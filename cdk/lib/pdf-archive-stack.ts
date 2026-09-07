@@ -22,6 +22,7 @@ import {
   BucketEncryption,
   EventType,
 } from "aws-cdk-lib/aws-s3";
+import { BucketDeployment, Source } from "aws-cdk-lib/aws-s3-deployment";
 import { LambdaDestination } from "aws-cdk-lib/aws-s3-notifications";
 import { Queue } from "aws-cdk-lib/aws-sqs";
 import {
@@ -218,6 +219,15 @@ export class PdfArchiveStack extends Stack {
     new CfnOutput(this, "DistributionDomainName", {
       value: distribution.distributionDomainName,
       description: `Register this as a CNAME for ${SUBDOMAIN} in Cloudflare (see issue #2)`,
+    });
+
+    new BucketDeployment(this, "WebDeployment", {
+      sources: [Source.asset(join(__dirname, "../../web"))],
+      destinationBucket: webBucket,
+      // The web cache policy's TTL is short (5min) but invalidating on every
+      // deploy means an operator sees their own changes immediately.
+      distribution,
+      distributionPaths: ["/*"],
     });
   }
 }
