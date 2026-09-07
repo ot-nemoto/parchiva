@@ -9,13 +9,17 @@ import type {
   APIGatewayProxyEventV2,
   APIGatewayProxyResultV2,
 } from "aws-lambda";
+import {
+  MANIFEST_KEY,
+  OBJECTS_PREFIX,
+  PDF_CONTENT_TYPE,
+} from "../../cdk/lib/config";
 
 const DATA_BUCKET_NAME = process.env.DATA_BUCKET_NAME;
 if (!DATA_BUCKET_NAME) {
   throw new Error("DATA_BUCKET_NAME environment variable is required");
 }
 
-const MANIFEST_KEY = "manifest.json";
 const MAX_TITLE_LENGTH = 200;
 const UPLOAD_URL_EXPIRES_IN_SECONDS = 900;
 const MAX_MANIFEST_WRITE_ATTEMPTS = 5;
@@ -33,7 +37,7 @@ interface ManifestEntry {
   title: string;
   attributes: Record<string, unknown>;
   status: "pending" | "confirmed";
-  contentType: "application/pdf";
+  contentType: typeof PDF_CONTENT_TYPE;
   createdAt: string;
 }
 
@@ -71,9 +75,10 @@ function parseRequestBody(event: APIGatewayProxyEventV2): UploadRequest {
     throw new ValidationError("body must be a JSON object");
   }
 
-  const { title, attributes } = parsed as Record<string, unknown>;
+  const { title: rawTitle, attributes } = parsed as Record<string, unknown>;
+  const title = typeof rawTitle === "string" ? rawTitle.trim() : rawTitle;
 
-  if (typeof title !== "string" || title.trim().length === 0) {
+  if (typeof title !== "string" || title.length === 0) {
     throw new ValidationError("title is required");
   }
   if (title.length > MAX_TITLE_LENGTH) {
@@ -97,12 +102,7 @@ function parseRequestBody(event: APIGatewayProxyEventV2): UploadRequest {
 }
 
 function isPreconditionFailed(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "name" in error &&
-    (error as { name: unknown }).name === "PreconditionFailed"
-  );
+  return error instanceof Error && error.name === "PreconditionFailed";
 }
 
 async function getManifest(): Promise<{ manifest: Manifest; etag: string }> {
@@ -145,18 +145,24 @@ async function appendPendingEntry(entry: ManifestEntry): Promise<void> {
 export const handler = async (
   event: APIGatewayProxyEventV2,
 ): Promise<APIGatewayProxyResultV2> => {
-  let request: UploadRequest;
   try {
-    request = parseRequestBody(event);
+    return await handleRequest(event);
   } catch (error) {
     if (error instanceof ValidationError) {
       return jsonResponse(400, { message: error.message });
     }
-    throw error;
+    console.error(error);
+    return jsonResponse(500, { message: "internal server error" });
   }
+};
+
+async function handleRequest(
+  event: APIGatewayProxyEventV2,
+): Promise<APIGatewayProxyResultV2> {
+  const request = parseRequestBody(event);
 
   const id = randomBytes(16).toString("hex");
-  const key = `objects/${id}.pdf`;
+  const key = `${OBJECTS_PREFIX}${id}.pdf`;
 
   const entry: ManifestEntry = {
     id,
@@ -164,7 +170,7 @@ export const handler = async (
     title: request.title,
     attributes: request.attributes,
     status: "pending",
-    contentType: "application/pdf",
+    contentType: PDF_CONTENT_TYPE,
     createdAt: new Date().toISOString(),
   };
 
@@ -175,7 +181,7 @@ export const handler = async (
     new PutObjectCommand({
       Bucket: DATA_BUCKET_NAME,
       Key: key,
-      ContentType: "application/pdf",
+      ContentType: PDF_CONTENT_TYPE,
     }),
     {
       expiresIn: UPLOAD_URL_EXPIRES_IN_SECONDS,
@@ -188,4 +194,4 @@ export const handler = async (
     uploadUrl,
     expiresIn: UPLOAD_URL_EXPIRES_IN_SECONDS,
   });
-};
+}

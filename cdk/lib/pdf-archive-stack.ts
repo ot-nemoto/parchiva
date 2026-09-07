@@ -13,7 +13,7 @@ import {
   PhysicalResourceId,
 } from "aws-cdk-lib/custom-resources";
 import type { Construct } from "constructs";
-import { NAMING_PREFIX } from "./config";
+import { MANIFEST_KEY, NAMING_PREFIX, OBJECTS_PREFIX } from "./config";
 
 const INITIAL_MANIFEST = JSON.stringify({ version: 1, items: [] });
 
@@ -48,7 +48,7 @@ export class PdfArchiveStack extends Stack {
         action: "putObject",
         parameters: {
           Bucket: dataBucket.bucketName,
-          Key: "manifest.json",
+          Key: MANIFEST_KEY,
           Body: INITIAL_MANIFEST,
           ContentType: "application/json",
           IfNoneMatch: "*",
@@ -57,7 +57,7 @@ export class PdfArchiveStack extends Stack {
         ignoreErrorCodesMatching: "PreconditionFailed",
       },
       policy: AwsCustomResourcePolicy.fromSdkCalls({
-        resources: [dataBucket.arnForObjects("manifest.json")],
+        resources: [dataBucket.arnForObjects(MANIFEST_KEY)],
       }),
     });
 
@@ -76,9 +76,9 @@ export class PdfArchiveStack extends Stack {
       },
     );
     // grantRead+grantPut (not grantReadWrite) so this function can't delete manifest.json.
-    dataBucket.grantRead(issueUploadUrlFn, "manifest.json");
-    dataBucket.grantPut(issueUploadUrlFn, "manifest.json");
-    dataBucket.grantPut(issueUploadUrlFn, "objects/*");
+    dataBucket.grantRead(issueUploadUrlFn, MANIFEST_KEY);
+    dataBucket.grantPut(issueUploadUrlFn, MANIFEST_KEY);
+    dataBucket.grantPut(issueUploadUrlFn, `${OBJECTS_PREFIX}*`);
 
     // AWS_IAM auth: only SigV4-signed requests (AWS CLI/SDK) can call this; no public UI.
     issueUploadUrlFn.addFunctionUrl({
