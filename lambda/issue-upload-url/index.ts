@@ -1,49 +1,24 @@
 import { randomBytes } from "node:crypto";
-import {
-  GetObjectCommand,
-  PutObjectCommand,
-  S3Client,
-} from "@aws-sdk/client-s3";
+import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import type {
   APIGatewayProxyEventV2,
   APIGatewayProxyResultV2,
 } from "aws-lambda";
-import {
-  MANIFEST_KEY,
-  OBJECTS_PREFIX,
-  PDF_CONTENT_TYPE,
-} from "../../cdk/lib/config";
+import { OBJECTS_PREFIX, PDF_CONTENT_TYPE } from "../../cdk/lib/config";
+import { requireEnv } from "../common/env";
+import { type ManifestEntry, updateManifest } from "../common/manifest";
 
-const DATA_BUCKET_NAME = process.env.DATA_BUCKET_NAME;
-if (!DATA_BUCKET_NAME) {
-  throw new Error("DATA_BUCKET_NAME environment variable is required");
-}
+const DATA_BUCKET_NAME = requireEnv("DATA_BUCKET_NAME");
 
 const MAX_TITLE_LENGTH = 200;
 const UPLOAD_URL_EXPIRES_IN_SECONDS = 900;
-const MAX_MANIFEST_WRITE_ATTEMPTS = 5;
 
 const s3 = new S3Client({});
 
 interface UploadRequest {
   title: string;
   attributes: Record<string, unknown>;
-}
-
-interface ManifestEntry {
-  id: string;
-  key: string;
-  title: string;
-  attributes: Record<string, unknown>;
-  status: "pending" | "confirmed";
-  contentType: typeof PDF_CONTENT_TYPE;
-  createdAt: string;
-}
-
-interface Manifest {
-  version: 1;
-  items: ManifestEntry[];
 }
 
 class ValidationError extends Error {}
@@ -101,47 +76,6 @@ function parseRequestBody(event: APIGatewayProxyEventV2): UploadRequest {
   };
 }
 
-function isPreconditionFailed(error: unknown): boolean {
-  return error instanceof Error && error.name === "PreconditionFailed";
-}
-
-async function getManifest(): Promise<{ manifest: Manifest; etag: string }> {
-  const result = await s3.send(
-    new GetObjectCommand({ Bucket: DATA_BUCKET_NAME, Key: MANIFEST_KEY }),
-  );
-  const body = await result.Body?.transformToString("utf-8");
-  if (!body || !result.ETag) {
-    throw new Error("manifest.json is missing a body or ETag");
-  }
-  return { manifest: JSON.parse(body) as Manifest, etag: result.ETag };
-}
-
-async function appendPendingEntry(entry: ManifestEntry): Promise<void> {
-  for (let attempt = 1; attempt <= MAX_MANIFEST_WRITE_ATTEMPTS; attempt++) {
-    const { manifest, etag } = await getManifest();
-    manifest.items.push(entry);
-
-    try {
-      await s3.send(
-        new PutObjectCommand({
-          Bucket: DATA_BUCKET_NAME,
-          Key: MANIFEST_KEY,
-          Body: JSON.stringify(manifest),
-          ContentType: "application/json",
-          IfMatch: etag,
-        }),
-      );
-      return;
-    } catch (error) {
-      const isLastAttempt = attempt === MAX_MANIFEST_WRITE_ATTEMPTS;
-      if (!isPreconditionFailed(error) || isLastAttempt) {
-        throw error;
-      }
-      // Someone else wrote manifest.json between our GET and PUT (ETag mismatch); retry with a fresh copy.
-    }
-  }
-}
-
 export const handler = async (
   event: APIGatewayProxyEventV2,
 ): Promise<APIGatewayProxyResultV2> => {
@@ -174,7 +108,9 @@ async function handleRequest(
     createdAt: new Date().toISOString(),
   };
 
-  await appendPendingEntry(entry);
+  await updateManifest(s3, DATA_BUCKET_NAME, (manifest) => {
+    manifest.items.push(entry);
+  });
 
   const uploadUrl = await getSignedUrl(
     s3,

@@ -71,3 +71,60 @@ test("manifest.json seed only runs on create, guarded by IfNoneMatch", () => {
   assert.match(literalPayload, /"Key":"manifest\.json"/);
   assert.match(literalPayload, /"IfNoneMatch":"\*"/);
 });
+
+test("update-manifest DLQ enforces TLS-only access", () => {
+  const template = synthTemplate();
+
+  template.hasResourceProperties(
+    "AWS::SQS::QueuePolicy",
+    Match.objectLike({
+      PolicyDocument: Match.objectLike({
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Effect: "Deny",
+            Condition: { Bool: { "aws:SecureTransport": "false" } },
+          }),
+        ]),
+      }),
+    }),
+  );
+});
+
+test("update-manifest Lambda's failed async invocations are routed to the DLQ", () => {
+  const template = synthTemplate();
+
+  template.hasResourceProperties(
+    "AWS::Lambda::EventInvokeConfig",
+    Match.objectLike({
+      FunctionName: Match.objectLike({
+        Ref: Match.stringLikeRegexp("UpdateManifestFunction"),
+      }),
+      DestinationConfig: {
+        OnFailure: {
+          Destination: Match.objectLike({
+            "Fn::GetAtt": Match.arrayWith([
+              Match.stringLikeRegexp("UpdateManifestDlq"),
+            ]),
+          }),
+        },
+      },
+    }),
+  );
+});
+
+test("update-manifest is triggered by S3 ObjectCreated:Put under objects/*.pdf", () => {
+  const template = synthTemplate();
+
+  const customResources = template.findResources(
+    "Custom::S3BucketNotifications",
+  );
+  const [notification] = Object.values(customResources);
+  assert.ok(notification, "expected a bucket notification custom resource");
+
+  const config = JSON.stringify(
+    notification.Properties.NotificationConfiguration,
+  );
+  assert.match(config, /"Events":\["s3:ObjectCreated:Put"\]/);
+  assert.match(config, /"Name":"prefix","Value":"objects\/"/);
+  assert.match(config, /"Name":"suffix","Value":"\.pdf"/);
+});
