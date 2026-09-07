@@ -28,7 +28,7 @@ flowchart LR
 
     subgraph DNS["DNS"]
         CF_DNS["Cloudflare<br/>nemoto.click ゾーン"]
-        R53["Route53<br/>xxx.nemoto.click<br/>Hosted Zone"]
+        R53["Route53<br/>pdf.nemoto.click<br/>Hosted Zone"]
         ACM["ACM証明書<br/>(us-east-1)"]
     end
 
@@ -84,8 +84,8 @@ flowchart LR
 | Lambda `update-manifest` | S3 ObjectCreatedイベント契機でpending→confirmed |
 | Lambda `cleanup-pending` | EventBridge Schedulerで定期実行、期限切れpendingを削除/自己修復 |
 | SQS Queue | `update-manifest` failure destination(DLQ) |
-| Route53 Hosted Zone | `xxx.nemoto.click`(Cloudflareから委任されたサブドメイン) |
-| ACM Certificate | `xxx.nemoto.click` 用(us-east-1、DNS検証) |
+| Route53 Hosted Zone | `pdf.nemoto.click`(Cloudflareから委任されたサブドメイン) |
+| ACM Certificate | `pdf.nemoto.click` 用(us-east-1、DNS検証) |
 
 ### CloudFrontキャッシュビヘイビア
 
@@ -123,14 +123,16 @@ interface Manifest {
 
 Web側の一覧表示は `status === "confirmed"` のものだけを表示する。
 
-### 属性(attributes)スキーマ(デフォルト案、要最終確認)
+### 属性(attributes)スキーマ
 
-| フィールド | 型 | 説明 |
-|---|---|---|
-| `category` | string | 分類 |
-| `tags` | string[] | タグ |
-| `description` | string | 説明文 |
-| `publishedDate` | string (YYYY-MM-DD) | 公開日 |
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `category` | string | 任意 | 分類 |
+| `tags` | string[] | 任意 | タグ |
+| `description` | string | 任意 | 説明文 |
+| `publishedDate` | string (YYYY-MM-DD) | 任意 | 公開日 |
+
+`title` のみ必須。`attributes` 配下は全て任意項目とし、渡された分だけmanifestに保存する。
 
 ## 5. アップロードフロー
 
@@ -145,16 +147,16 @@ Lambda同期呼び出しは6MB、API Gatewayは10MBのペイロード上限が�
 {
   "title": "string (必須)",
   "attributes": {
-    "category": "string",
+    "category": "string (任意)",
     "tags": ["string"],
-    "description": "string",
-    "publishedDate": "YYYY-MM-DD"
+    "description": "string (任意)",
+    "publishedDate": "YYYY-MM-DD (任意)"
   }
 }
 ```
 
 **処理:**
-1. `title` バリデーション(必須・文字数上限)
+1. `title` バリデーション(必須・文字数上限)。`attributes` は任意項目のため渡された分だけ受け入れる
 2. `id = crypto.randomBytes(16).toString('hex')`、`key = objects/{id}.pdf`
 3. `manifest.json` をGET(ETag取得)→ `status: "pending"` のエントリを追加 → `PutObject` を `If-Match: <ETag>` 付きで実行。412エラー時は再取得してリトライ(楽観的排他制御)
 4. `PutObjectCommand` に対して `getSignedUrl`(`ContentType: application/pdf`, 有効期限**15分**)でpresigned URL発行
@@ -186,15 +188,15 @@ Lambda同期呼び出しは6MB、API Gatewayは10MBのペイロード上限が�
 
 ## 6. ドメイン・DNS
 
-- CloudFrontに独自ドメイン `xxx.nemoto.click` を割り当てる(`xxx` は着手時に実名を決定)
+- CloudFrontに独自ドメイン `pdf.nemoto.click` を割り当てる
 - `nemoto.click` は現在Cloudflareが権威DNS(NS: `ophelia.ns.cloudflare.com`, `steven.ns.cloudflare.com`)
 - サブドメインを丸ごとAWS管理に寄せるため、**サブドメイン委任(NS delegation)** 方式を採用する
 
 ### 手順(CDK本デプロイ前の一度きりの手動作業)
 
-1. Route53にパブリックホストゾーン `xxx.nemoto.click` を作成(コンソール/CLI/CDK)
-2. 払い出された4つのNSレコードを、Cloudflareの `nemoto.click` ゾーンに `NS` レコードとして登録(Name: `xxx`, Value: 4つのAWSネームサーバー)
-3. 委任反映を確認(`dig NS xxx.nemoto.click` などでRoute53のネームサーバーが返ることを確認、数分〜1時間程度)
+1. Route53にパブリックホストゾーン `pdf.nemoto.click` を作成(コンソール/CLI/CDK)
+2. 払い出された4つのNSレコードを、Cloudflareの `nemoto.click` ゾーンに `NS` レコードとして登録(Name: `pdf`, Value: 4つのAWSネームサーバー)
+3. 委任反映を確認(`dig NS pdf.nemoto.click` などでRoute53のネームサーバーが返ることを確認、数分〜1時間程度)
 4. 委任確認後、CDKで本デプロイ。ACM証明書のDNS検証・CloudFrontへのエイリアスAレコード作成まで全てCDKで自動化される(以降Cloudflareを触る必要はない)
 
 ### コスト面の注意
@@ -218,13 +220,13 @@ repo/
 - Web: Next.js等は使わず、素のHTML + Vanilla JSで実装(manifest.jsonをfetchして一覧レンダリング、CloudFrontドメイン経由のURLでダウンロードリンクを出す)
 - リージョン: 特に指定がなければ `ap-northeast-1`(CloudFront用ACM証明書のみus-east-1)
 
-## 8. 未確定事項(着手前に最終確認)
+## 8. 確定事項
 
-| 項目 | 仮の提案値 |
+| 項目 | 確定値 |
 |---|---|
-| 実際のサブドメイン名 | `xxx.nemoto.click` を実名に置き換え |
-| リソース命名プレフィックス | `pdf-archive`(バケット名・Lambda関数名などに使用) |
-| 属性(attributes)スキーマ | 上記デフォルト案で十分か |
+| サブドメイン名 | `pdf.nemoto.click` |
+| リソース命名プレフィックス | `pdf-archive`(例: `pdf-archive-data-{account}-{region}`, `pdf-archive-issue-upload-url` のようにバケット名・Lambda関数名などの先頭に付与) |
+| 属性(attributes)スキーマ | `category` / `tags` / `description` / `publishedDate`(全て任意項目、`title`のみ必須) |
 
 ## 9. 実装着手時の作業順序
 
