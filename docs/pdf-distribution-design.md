@@ -27,8 +27,7 @@ flowchart LR
     end
 
     subgraph DNS["DNS"]
-        CF_DNS["Cloudflare<br/>nemoto.click ゾーン"]
-        R53["Route53<br/>pdf.nemoto.click<br/>Hosted Zone"]
+        CF_DNS["Cloudflare<br/>nemoto.click ゾーン<br/>(CNAME手動登録)"]
         ACM["ACM証明書<br/>(us-east-1)"]
     end
 
@@ -52,9 +51,9 @@ flowchart LR
         Scheduler["EventBridge Scheduler<br/>(1時間毎)"]
     end
 
-    CF_DNS -- NS委任 --> R53
-    R53 --> ACM
+    CF_DNS -- "検証用CNAME(手動)" --> ACM
     ACM --> CFront
+    CF_DNS -- "pdf→CNAME(手動)" --> CFront
 
     Browser -- "GET /, /manifest.json, /objects/*" --> CFront
     CFront --> WebBucket
@@ -84,8 +83,7 @@ flowchart LR
 | Lambda `update-manifest` | S3 ObjectCreatedイベント契機でpending→confirmed |
 | Lambda `cleanup-pending` | EventBridge Schedulerで定期実行、期限切れpendingを削除/自己修復 |
 | SQS Queue | `update-manifest` failure destination(DLQ) |
-| Route53 Hosted Zone | `pdf.nemoto.click`(Cloudflareから委任されたサブドメイン) |
-| ACM Certificate | `pdf.nemoto.click` 用(us-east-1、DNS検証) |
+| ACM Certificate | `pdf.nemoto.click` 用(us-east-1、DNS検証。Route53 Hosted Zoneは使わずCloudflareへの手動CNAME登録で検証) |
 
 ### CloudFrontキャッシュビヘイビア
 
@@ -190,18 +188,20 @@ Lambda同期呼び出しは6MB、API Gatewayは10MBのペイロード上限が�
 
 - CloudFrontに独自ドメイン `pdf.nemoto.click` を割り当てる
 - `nemoto.click` は現在Cloudflareが権威DNS(NS: `ophelia.ns.cloudflare.com`, `steven.ns.cloudflare.com`)
-- サブドメインを丸ごとAWS管理に寄せるため、**サブドメイン委任(NS delegation)** 方式を採用する
+- Route53ホストゾーンは作成せず、Cloudflareに直接CNAMEレコードを手動登録する方式を採用する(月額$0.50の固定費回避のため)
 
-### 手順(CDK本デプロイ前の一度きりの手動作業)
+### 手順(CDKデプロイと並行する手動作業)
 
-1. Route53にパブリックホストゾーン `pdf.nemoto.click` を作成(コンソール/CLI/CDK)
-2. 払い出された4つのNSレコードを、Cloudflareの `nemoto.click` ゾーンに `NS` レコードとして登録(Name: `pdf`, Value: 4つのAWSネームサーバー)
-3. 委任反映を確認(`dig NS pdf.nemoto.click` などでRoute53のネームサーバーが返ることを確認、数分〜1時間程度)
-4. 委任確認後、CDKで本デプロイ。ACM証明書のDNS検証・CloudFrontへのエイリアスAレコード作成まで全てCDKで自動化される(以降Cloudflareを触る必要はない)
+1. CDKでACM証明書(us-east-1、DNS検証、`CertificateValidation.fromDns()`、hostedZone指定なし)をリクエストする定義を含めて`cdk deploy`を実行
+2. 証明書の検証待ちでCloudFormationが一時停止するので、その間に`aws acm describe-certificate`等で払い出された検証用CNAMEレコード(Name/Value)を取得
+3. Cloudflareの`nemoto.click`ゾーンに検証用CNAMEレコードを登録し、証明書が`ISSUED`になるまで待機(反映後、デプロイが自動継続しCloudFront Distributionが作成される)
+4. 作成されたCloudFront Distributionドメイン(`dXXXXXXXX.cloudfront.net`)を、Cloudflareに`pdf`のCNAMEとして登録
+5. 反映確認(`dig CNAME pdf.nemoto.click`など)
 
-### コスト面の注意
+### コスト面の補足
 
-- Route53パブリックホストゾーンは月額$0.50程度の固定費がかかる(クエリ課金はこの規模では無視できる額)
+- Route53ホストゾーンを作らないことで月額$0.50の固定費を回避する
+- 一方でACM検証・CloudFrontエイリアスの登録はCDKだけでは完結せず、Cloudflareへの手動CNAME登録が発生する(初回のみ。証明書は検証用CNAMEが残っていれば自動更新され、CloudFront Distributionを作り直さない限り再登録は不要)
 
 ## 7. ディレクトリ構成
 
@@ -230,8 +230,9 @@ repo/
 
 ## 9. 実装着手時の作業順序
 
-1. Route53ホストゾーン作成 → CloudflareにNS委任登録 → 反映確認(手動、CDKデプロイ前の前提作業)
-2. CDKスタック実装(S3/CloudFront/Lambda/SQS/EventBridge Scheduler/Route53/ACM)
-3. Lambda実装(issue-upload-url / update-manifest / cleanup-pending)
-4. Web静的ファイル実装
-5. デプロイ・動作確認
+1. CDKスタック実装(S3/CloudFront/Lambda/SQS/EventBridge Scheduler/ACM)
+2. `cdk deploy`実行 → ACM証明書検証待ちのタイミングでCloudflareに検証用CNAMEを手動登録 → 証明書発行後デプロイ継続
+3. CloudFront DistributionドメインへのCNAMEをCloudflareに手動登録 → 反映確認
+4. Lambda実装(issue-upload-url / update-manifest / cleanup-pending)
+5. Web静的ファイル実装
+6. デプロイ・動作確認
