@@ -1,12 +1,16 @@
 import { join } from "node:path";
 import { Duration, RemovalPolicy, Stack, type StackProps } from "aws-cdk-lib";
 import { FunctionUrlAuthType } from "aws-cdk-lib/aws-lambda";
+import { SqsDestination } from "aws-cdk-lib/aws-lambda-destinations";
 import { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
 import {
   BlockPublicAccess,
   Bucket,
   BucketEncryption,
+  EventType,
 } from "aws-cdk-lib/aws-s3";
+import { LambdaDestination } from "aws-cdk-lib/aws-s3-notifications";
+import { Queue } from "aws-cdk-lib/aws-sqs";
 import {
   AwsCustomResource,
   AwsCustomResourcePolicy,
@@ -84,5 +88,34 @@ export class PdfArchiveStack extends Stack {
     issueUploadUrlFn.addFunctionUrl({
       authType: FunctionUrlAuthType.AWS_IAM,
     });
+
+    const updateManifestDlq = new Queue(this, "UpdateManifestDlq");
+
+    const updateManifestFn = new NodejsFunction(
+      this,
+      "UpdateManifestFunction",
+      {
+        functionName: `${NAMING_PREFIX}-update-manifest`,
+        entry: join(__dirname, "../../lambda/update-manifest/index.ts"),
+        handler: "handler",
+        timeout: Duration.seconds(10),
+        memorySize: 256,
+        environment: {
+          DATA_BUCKET_NAME: dataBucket.bucketName,
+        },
+        // S3 notifications invoke Lambda asynchronously; route failures (after
+        // Lambda's built-in retries) to a DLQ instead of silently dropping them.
+        onFailure: new SqsDestination(updateManifestDlq),
+      },
+    );
+    dataBucket.grantRead(updateManifestFn, `${OBJECTS_PREFIX}*`); // HeadObject
+    dataBucket.grantRead(updateManifestFn, MANIFEST_KEY);
+    dataBucket.grantPut(updateManifestFn, MANIFEST_KEY);
+
+    dataBucket.addEventNotification(
+      EventType.OBJECT_CREATED_PUT,
+      new LambdaDestination(updateManifestFn),
+      { prefix: OBJECTS_PREFIX, suffix: ".pdf" },
+    );
   }
 }
