@@ -21,7 +21,12 @@ export class CertificateStack extends Stack {
   public readonly certificate: ICertificate;
 
   constructor(scope: Construct, id: string, props?: StackProps) {
-    super(scope, id, props);
+    // crossRegionReferences links this to PdfArchiveStack only via a
+    // synth-time SSM Parameter Store handshake, not a same-region
+    // Fn::ImportValue - so CloudFormation won't block deleting this stack
+    // just because the distribution still references its certificate.
+    // Require an explicit console/CLI override before that can happen.
+    super(scope, id, { ...props, terminationProtection: true });
 
     this.certificate = new Certificate(this, "Certificate", {
       domainName: SUBDOMAIN,

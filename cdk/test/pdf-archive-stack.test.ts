@@ -277,3 +277,16 @@ test("both S3 origins use Origin Access Control, not the legacy OAI", () => {
     2,
   );
 });
+
+test("requests to the bare domain serve index.html instead of 403ing", () => {
+  const template = synthTemplate();
+
+  template.hasResourceProperties(
+    "AWS::CloudFront::Distribution",
+    Match.objectLike({
+      DistributionConfig: Match.objectLike({
+        DefaultRootObject: "index.html",
+      }),
+    }),
+  );
+});

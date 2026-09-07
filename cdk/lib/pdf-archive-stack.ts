@@ -191,6 +191,9 @@ export class PdfArchiveStack extends Stack {
       comment: `${NAMING_PREFIX} (${SUBDOMAIN})`,
       domainNames: [SUBDOMAIN],
       certificate: props.certificate,
+      // Without this, requests to the bare domain (empty S3 key) 403 instead
+      // of serving the static site's listing page.
+      defaultRootObject: "index.html",
       defaultBehavior: {
         origin: webOrigin,
         viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
