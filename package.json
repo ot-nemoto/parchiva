@@ -1,0 +1,28 @@
+{
+  "name": "pdf-archive",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "tsc",
+    "cdk": "cdk",
+    "lint": "biome lint .",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "check": "biome check .",
+    "check:write": "biome check --write ."
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.1127.0",
+    "@aws-sdk/s3-request-presigner": "^3.1127.0",
+    "aws-cdk-lib": "^2.268.0",
+    "constructs": "^10.8.1"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.5.12",
+    "@types/aws-lambda": "^8.10.163",
+    "@types/node": "^24.13.3",
+    "aws-cdk": "^2.1140.0",
+    "ts-node": "^10.9.2",
+    "typescript": "^6.0.3"
+  }
+}
