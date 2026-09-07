@@ -89,7 +89,9 @@ export class PdfArchiveStack extends Stack {
       authType: FunctionUrlAuthType.AWS_IAM,
     });
 
-    const updateManifestDlq = new Queue(this, "UpdateManifestDlq");
+    const updateManifestDlq = new Queue(this, "UpdateManifestDlq", {
+      enforceSSL: true,
+    });
 
     const updateManifestFn = new NodejsFunction(
       this,

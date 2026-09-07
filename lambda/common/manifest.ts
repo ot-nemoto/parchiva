@@ -3,7 +3,7 @@ import {
   PutObjectCommand,
   type S3Client,
 } from "@aws-sdk/client-s3";
-import { MANIFEST_KEY } from "../../cdk/lib/config";
+import { MANIFEST_KEY, type PDF_CONTENT_TYPE } from "../../cdk/lib/config";
 
 export interface ManifestEntry {
   id: string;
@@ -11,7 +11,7 @@ export interface ManifestEntry {
   title: string;
   attributes: Record<string, unknown>;
   status: "pending" | "confirmed";
-  contentType: string;
+  contentType: typeof PDF_CONTENT_TYPE;
   size?: number;
   createdAt: string;
   confirmedAt?: string;

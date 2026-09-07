@@ -12,9 +12,24 @@ function decodeS3Key(key: string): string {
 }
 
 export const handler: S3Handler = async (event) => {
-  for (const record of event.Records) {
-    const key = decodeS3Key(record.s3.object.key);
-    await confirmEntry(key);
+  // Process records independently (concurrently) so one bad record (e.g. no
+  // matching manifest entry) can't block confirmation of the others in the
+  // same batch; updateManifest's optimistic-locking retry already makes
+  // concurrent writes to manifest.json safe.
+  const results = await Promise.allSettled(
+    event.Records.map((record) =>
+      confirmEntry(decodeS3Key(record.s3.object.key)),
+    ),
+  );
+
+  const failures = results.filter(
+    (result): result is PromiseRejectedResult => result.status === "rejected",
+  );
+  if (failures.length > 0) {
+    throw new AggregateError(
+      failures.map((failure) => failure.reason),
+      `${failures.length}/${results.length} record(s) failed`,
+    );
   }
 };
 
