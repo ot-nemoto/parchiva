@@ -1,5 +1,18 @@
 import { join } from "node:path";
-import { Duration, RemovalPolicy, Stack, type StackProps } from "aws-cdk-lib";
+import {
+  CfnOutput,
+  Duration,
+  RemovalPolicy,
+  Stack,
+  type StackProps,
+} from "aws-cdk-lib";
+import type { ICertificate } from "aws-cdk-lib/aws-certificatemanager";
+import {
+  CachePolicy,
+  Distribution,
+  ViewerProtocolPolicy,
+} from "aws-cdk-lib/aws-cloudfront";
+import { S3BucketOrigin } from "aws-cdk-lib/aws-cloudfront-origins";
 import { FunctionUrlAuthType } from "aws-cdk-lib/aws-lambda";
 import { SqsDestination } from "aws-cdk-lib/aws-lambda-destinations";
 import { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
@@ -17,12 +30,22 @@ import {
   PhysicalResourceId,
 } from "aws-cdk-lib/custom-resources";
 import type { Construct } from "constructs";
-import { MANIFEST_KEY, NAMING_PREFIX, OBJECTS_PREFIX } from "./config";
+import {
+  MANIFEST_KEY,
+  NAMING_PREFIX,
+  OBJECTS_PREFIX,
+  SUBDOMAIN,
+} from "./config";
 
 const INITIAL_MANIFEST = JSON.stringify({ version: 1, items: [] });
 
+export interface PdfArchiveStackProps extends StackProps {
+  /** Must be an ACM certificate in us-east-1 (CloudFront's hard requirement). */
+  certificate: ICertificate;
+}
+
 export class PdfArchiveStack extends Stack {
-  constructor(scope: Construct, id: string, props?: StackProps) {
+  constructor(scope: Construct, id: string, props: PdfArchiveStackProps) {
     super(scope, id, props);
 
     const dataBucket = new Bucket(this, "DataBucket", {
@@ -34,7 +57,7 @@ export class PdfArchiveStack extends Stack {
       removalPolicy: RemovalPolicy.RETAIN,
     });
 
-    new Bucket(this, "WebBucket", {
+    const webBucket = new Bucket(this, "WebBucket", {
       bucketName: `${NAMING_PREFIX}-web-${this.account}-${this.region}`,
       blockPublicAccess: BlockPublicAccess.BLOCK_ALL,
       enforceSSL: true,
@@ -141,5 +164,57 @@ export class PdfArchiveStack extends Stack {
     dataBucket.grantRead(cleanupPendingFn, `${OBJECTS_PREFIX}*`); // HeadObject
     dataBucket.grantRead(cleanupPendingFn, MANIFEST_KEY);
     dataBucket.grantPut(cleanupPendingFn, MANIFEST_KEY);
+
+    const webOrigin = S3BucketOrigin.withOriginAccessControl(webBucket);
+    const dataOrigin = S3BucketOrigin.withOriginAccessControl(dataBucket);
+
+    const webCachePolicy = new CachePolicy(this, "WebCachePolicy", {
+      cachePolicyName: `${NAMING_PREFIX}-web`,
+      comment: "Short TTL for the static site so redeploys show up quickly.",
+      defaultTtl: Duration.minutes(5),
+      minTtl: Duration.seconds(0),
+      maxTtl: Duration.hours(1),
+    });
+
+    const objectsCachePolicy = new CachePolicy(this, "ObjectsCachePolicy", {
+      cachePolicyName: `${NAMING_PREFIX}-objects`,
+      // PDFs live at random, content-addressed keys and are never overwritten
+      // (see docs/pdf-distribution-design.md section 2), so cache them for as
+      // long as CloudFront allows.
+      comment: "Long TTL: objects/*.pdf keys are immutable.",
+      defaultTtl: Duration.days(365),
+      minTtl: Duration.days(365),
+      maxTtl: Duration.days(365),
+    });
+
+    const distribution = new Distribution(this, "Distribution", {
+      comment: `${NAMING_PREFIX} (${SUBDOMAIN})`,
+      domainNames: [SUBDOMAIN],
+      certificate: props.certificate,
+      defaultBehavior: {
+        origin: webOrigin,
+        viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+        cachePolicy: webCachePolicy,
+      },
+      additionalBehaviors: {
+        [`${OBJECTS_PREFIX}*`]: {
+          origin: dataOrigin,
+          viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+          cachePolicy: objectsCachePolicy,
+        },
+        [MANIFEST_KEY]: {
+          origin: dataOrigin,
+          viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+          // Managed policy with TTLs forced to 0, so manifest.json updates
+          // (new uploads, pending->confirmed) show up immediately.
+          cachePolicy: CachePolicy.CACHING_DISABLED,
+        },
+      },
+    });
+
+    new CfnOutput(this, "DistributionDomainName", {
+      value: distribution.distributionDomainName,
+      description: `Register this as a CNAME for ${SUBDOMAIN} in Cloudflare (see issue #2)`,
+    });
   }
 }

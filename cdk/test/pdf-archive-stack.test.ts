@@ -1,13 +1,24 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { App } from "aws-cdk-lib";
+import { App, Stack } from "aws-cdk-lib";
 import { Match, Template } from "aws-cdk-lib/assertions";
+import { Certificate } from "aws-cdk-lib/aws-certificatemanager";
 import { PdfArchiveStack } from "../lib/pdf-archive-stack";
 
 function synthTemplate(): Template {
   const app = new App();
+  const certStack = new Stack(app, "CertStack", {
+    env: { account: "123456789012", region: "us-east-1" },
+  });
+  const certificate = Certificate.fromCertificateArn(
+    certStack,
+    "Certificate",
+    "arn:aws:acm:us-east-1:123456789012:certificate/test-certificate-id",
+  );
+
   const stack = new PdfArchiveStack(app, "TestStack", {
     env: { account: "123456789012", region: "ap-northeast-1" },
+    certificate,
   });
   return Template.fromStack(stack);
 }
@@ -176,5 +187,93 @@ test("cleanup-pending has no trigger (no Function URL, EventInvokeConfig, or S3 
     actions,
     /DeleteObject/,
     "cleanup-pending must not be granted s3:DeleteObject*",
+  );
+});
+
+test("CloudFront serves the custom domain over the given (us-east-1) certificate", () => {
+  const template = synthTemplate();
+
+  // The real app threads a real cross-stack (us-east-1) Certificate construct
+  // through props.certificate (see cdk/bin/pdf-archive.ts); this fixture uses
+  // an imported ARN instead, which is enough to confirm the Distribution is
+  // wired to whatever certificate it's given.
+  template.hasResourceProperties(
+    "AWS::CloudFront::Distribution",
+    Match.objectLike({
+      DistributionConfig: Match.objectLike({
+        Aliases: ["pdf.nemoto.click"],
+        ViewerCertificate: Match.objectLike({
+          AcmCertificateArn:
+            "arn:aws:acm:us-east-1:123456789012:certificate/test-certificate-id",
+        }),
+      }),
+    }),
+  );
+});
+
+test("objects/* and manifest.json get distinct cache policies from the default (web) behavior", () => {
+  const template = synthTemplate();
+
+  const [distribution] = Object.values(
+    template.findResources("AWS::CloudFront::Distribution"),
+  );
+  const config = distribution.Properties.DistributionConfig;
+
+  const objectsBehavior = config.CacheBehaviors.find(
+    (b: { PathPattern: string }) => b.PathPattern === "objects/*",
+  );
+  const manifestBehavior = config.CacheBehaviors.find(
+    (b: { PathPattern: string }) => b.PathPattern === "manifest.json",
+  );
+
+  assert.ok(objectsBehavior, "expected an objects/* cache behavior");
+  assert.ok(manifestBehavior, "expected a manifest.json cache behavior");
+
+  // manifest.json must use the AWS-managed CachingDisabled policy so updates
+  // (new uploads, pending -> confirmed) are visible immediately.
+  assert.equal(
+    manifestBehavior.CachePolicyId,
+    "4135ea2d-6df8-44a3-9df3-4b5a84be39ad",
+  );
+
+  // objects/*, the default behavior, and manifest.json must all use different
+  // cache policies (the long-TTL immutable one, the short-TTL web one, and
+  // CachingDisabled, respectively) - not accidentally share one.
+  const policyIds = new Set([
+    config.DefaultCacheBehavior.CachePolicyId.Ref,
+    objectsBehavior.CachePolicyId.Ref,
+    manifestBehavior.CachePolicyId,
+  ]);
+  assert.equal(policyIds.size, 3);
+});
+
+test("both S3 origins use Origin Access Control, not the legacy OAI", () => {
+  const template = synthTemplate();
+
+  const [distribution] = Object.values(
+    template.findResources("AWS::CloudFront::Distribution"),
+  );
+  const origins = distribution.Properties.DistributionConfig.Origins as Array<{
+    OriginAccessControlId?: unknown;
+    S3OriginConfig?: { OriginAccessIdentity?: string };
+  }>;
+
+  assert.equal(origins.length, 2);
+  for (const origin of origins) {
+    assert.ok(
+      origin.OriginAccessControlId,
+      "expected an OriginAccessControlId on every S3 origin",
+    );
+    assert.equal(
+      origin.S3OriginConfig?.OriginAccessIdentity,
+      "",
+      "OAI should be empty - OAC is used instead",
+    );
+  }
+
+  assert.equal(
+    Object.keys(template.findResources("AWS::CloudFront::OriginAccessControl"))
+      .length,
+    2,
   );
 });
