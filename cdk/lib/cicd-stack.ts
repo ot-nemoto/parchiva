@@ -20,8 +20,8 @@ import { CERTIFICATE_REGION, NAMING_PREFIX, PRIMARY_REGION } from "./config";
 // `gh api repos/ot-nemoto/xxxapp --jq '{owner_id: .owner.id, repo_id: .id}'`
 // (41175383 / 1358757701). These IDs don't change even if the repo is
 // renamed, so hardcoding them here is stable, not fragile.
-const GITHUB_REPO = "ot-nemoto@41175383/xxxapp@1358757701";
-const GITHUB_REF = "refs/heads/develop";
+export const GITHUB_REPO = "ot-nemoto@41175383/xxxapp@1358757701";
+export const GITHUB_REF = "refs/heads/develop";
 
 // CDK bootstrap's own execution roles already hold the permissions `cdk
 // deploy` actually needs; this stack only needs to let GitHub Actions assume
