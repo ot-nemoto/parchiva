@@ -15,7 +15,8 @@
 
 手動での`cdk deploy`が必要になるのは以下のケースのみ:
 
-- `pdf-archive-certificate-stack`(ACM証明書)・`pdf-archive-cicd-stack`(GitHub Actions用のOIDC/IAMロール)自体を変更した時(意図的に自動デプロイの対象外にしている。理由は[docs/cd-design.md](docs/cd-design.md)セクション2参照)
+- **初回セットアップ時**: `pdf-archive-cicd-stack`(GitHub Actionsが使うOIDCプロバイダ・IAMロール)自体がまだ存在せず、GitHub Actionsがまだ何もデプロイできない状態のため、最初の1回は必ず手動で`cdk deploy pdf-archive-cicd-stack`を実行し、出力される`DeployRoleArn`をGitHub Repository variable `AWS_DEPLOY_ROLE_ARN`に設定する必要がある
+- `pdf-archive-certificate-stack`(ACM証明書)・`pdf-archive-cicd-stack`自体を(初回セットアップ後に)変更した時(意図的に自動デプロイの対象外にしている。理由は[docs/cd-design.md](docs/cd-design.md)セクション2参照)
 - GitHub Actionsが使えない状況での緊急デプロイ
 
 これらのスタックはBasic認証の資格情報も必要とする(`cdk/bin/pdf-archive.ts`が対象スタックに関わらず`PdfArchiveStack`を構築するため)。手動デプロイする場合は、リポジトリには一切コミットせず環境変数で渡す。

@@ -1,4 +1,4 @@
-import { CfnOutput, Stack, type StackProps } from "aws-cdk-lib";
+import { CfnOutput, Duration, Stack, type StackProps } from "aws-cdk-lib";
 import {
   Effect,
   OidcProviderNative,
@@ -24,7 +24,12 @@ const ASSUMABLE_BOOTSTRAP_ROLES = [
 
 export class CicdStack extends Stack {
   constructor(scope: Construct, id: string, props?: StackProps) {
-    super(scope, id, props);
+    // Nothing in CloudFormation cross-references this stack (the deploy
+    // role's ARN is copied out-of-band into a GitHub repo variable, not an
+    // Fn::ImportValue), so an accidental `cdk destroy`/wrong-stack deploy
+    // would otherwise delete it silently - breaking every subsequent
+    // automated deploy until someone notices and manually restores it.
+    super(scope, id, { ...props, terminationProtection: true });
 
     const provider = new OidcProviderNative(this, "GitHubOidcProvider", {
       url: "https://token.actions.githubusercontent.com",
@@ -44,6 +49,12 @@ export class CicdStack extends Stack {
           "token.actions.githubusercontent.com:sub": `repo:${GITHUB_REPO}:ref:${GITHUB_REF}`,
         },
       }),
+      // IAM's own default (1 hour) is what aws-actions/configure-aws-
+      // credentials's session actually runs at unless the workflow requests
+      // longer, but that request is capped by this role's own max - raising
+      // it gives headroom for a slow deploy (e.g. a large CloudFront change)
+      // without needing to redeploy this stack first.
+      maxSessionDuration: Duration.hours(2),
     });
 
     for (const region of [PRIMARY_REGION, CERTIFICATE_REGION]) {

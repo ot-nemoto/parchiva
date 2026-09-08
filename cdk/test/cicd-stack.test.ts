@@ -12,6 +12,22 @@ function synthTemplate(): Template {
   return Template.fromStack(stack);
 }
 
+test("cicd stack has termination protection enabled", () => {
+  // Nothing in CloudFormation cross-references this stack (the deploy
+  // role's ARN is copied out-of-band into a GitHub repo variable), so
+  // CloudFormation won't otherwise block deleting it out from under the
+  // GitHub Actions workflow that depends on it.
+  const app = new App();
+  const stack = new CicdStack(app, "TestStack", {
+    env: { account: "123456789012", region: "ap-northeast-1" },
+  });
+
+  const assembly = app.synth();
+  const artifact = assembly.getStackArtifact(stack.artifactId);
+
+  assert.equal(artifact.terminationProtection, true);
+});
+
 test("creates a GitHub OIDC provider for token.actions.githubusercontent.com", () => {
   const template = synthTemplate();
 
@@ -20,6 +36,18 @@ test("creates a GitHub OIDC provider for token.actions.githubusercontent.com", (
     Match.objectLike({
       Url: "https://token.actions.githubusercontent.com",
       ClientIdList: ["sts.amazonaws.com"],
+    }),
+  );
+});
+
+test("the deploy role allows a session longer than IAM's 1-hour default, for a slow deploy", () => {
+  const template = synthTemplate();
+
+  template.hasResourceProperties(
+    "AWS::IAM::Role",
+    Match.objectLike({
+      RoleName: "pdf-archive-github-actions-deploy",
+      MaxSessionDuration: 7200,
     }),
   );
 });
