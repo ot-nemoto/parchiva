@@ -70,7 +70,7 @@ test("the deploy role's trust policy is scoped to this repo's develop branch onl
               },
               StringLike: {
                 "token.actions.githubusercontent.com:sub":
-                  "repo:ot-nemoto/xxxapp:ref:refs/heads/develop",
+                  "repo:ot-nemoto@41175383/xxxapp@1358757701:ref:refs/heads/develop",
               },
             },
           }),

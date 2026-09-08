@@ -10,7 +10,17 @@ import type { Construct } from "constructs";
 import { CERTIFICATE_REGION, NAMING_PREFIX, PRIMARY_REGION } from "./config";
 
 // See docs/cd-design.md for the design behind this stack.
-const GITHUB_REPO = "ot-nemoto/xxxapp";
+//
+// GitHub's OIDC token `sub` claim for this repo/account includes the
+// immutable numeric owner/repo IDs appended via "@" (hardening against a
+// renamed/transferred repo inheriting an old trust relationship), not just
+// "ot-nemoto/xxxapp" as GitHub's own docs examples show. Confirmed by
+// reading the actual rejected AssumeRoleWithWebIdentity call in CloudTrail
+// during the first real deploy attempt, and cross-checked against
+// `gh api repos/ot-nemoto/xxxapp --jq '{owner_id: .owner.id, repo_id: .id}'`
+// (41175383 / 1358757701). These IDs don't change even if the repo is
+// renamed, so hardcoding them here is stable, not fragile.
+const GITHUB_REPO = "ot-nemoto@41175383/xxxapp@1358757701";
 const GITHUB_REF = "refs/heads/develop";
 
 // CDK bootstrap's own execution roles already hold the permissions `cdk
