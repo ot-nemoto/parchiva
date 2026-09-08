@@ -125,27 +125,38 @@ aws s3api copy-object \
 
 ### 登録済みのタイトル・属性(タグ等)を修正したい
 
-アップロード後にタイトルやタグを変更する専用の仕組みは無いため、`manifest.json`を直接編集する。
+アップロード後にタイトルやタグを変更する専用の仕組みは無いため、`manifest.json`を直接編集する。1コマンドにまとめず、ステップごとに分けて実行すること(特に手順2はコマンド中の`<...>`を実際の値に書き換える必要があるため、まとめてコピペすると書き換えを忘れやすい)。
 
 ```sh
 DATA_BUCKET=$(aws s3api list-buckets --query "Buckets[?starts_with(Name, 'pdf-archive-data-')].Name" --output text)
+```
 
-# 1. 対象のidを確認する
+**1. 対象のidを確認する**
+
+```sh
 aws s3api get-object --bucket "$DATA_BUCKET" --key manifest.json /tmp/manifest.json > /dev/null
 jq -r '.items[] | "\(.id)\t\(.title)\t\(.attributes.tags // [])"' /tmp/manifest.json
+```
 
-# 2. 編集する(下記はtagsを書き換える例。<対象のid>/<新タグ1>/<新タグ2>は実際の値に置き換えること)
+**2. 編集する**
+
+下記はtagsを書き換える例。`<対象のid>`/`<新タグ1>`/`<新タグ2>`を実際の値に書き換えてから実行すること。
+
+```sh
 ETAG=$(aws s3api head-object --bucket "$DATA_BUCKET" --key manifest.json --query ETag --output text)
 jq '(.items[] | select(.id == "<対象のid>") | .attributes.tags) = ["<新タグ1>", "<新タグ2>"]' /tmp/manifest.json > /tmp/manifest-updated.json
-
-# 3. アップロードする
-aws s3api put-object --bucket "$DATA_BUCKET" --key manifest.json --body /tmp/manifest-updated.json --content-type application/json --if-match "$ETAG"
 ```
 
 `title`を変えたい場合は`.title = "新しいタイトル"`のように、`.attributes`の他のキー(`category`/`description`/`publishedDate`)も同様の書き方で編集できる。
 
+**3. アップロードする**
+
+```sh
+aws s3api put-object --bucket "$DATA_BUCKET" --key manifest.json --body /tmp/manifest-updated.json --content-type application/json --if-match "$ETAG"
+```
+
 > [!IMPORTANT]
-> `<対象のid>`などのプレースホルダーは実際の値に置き換えること。置き換えずに実行すると`select`が何にもマッチせず、データは変更されないままファイルだけが書き込まれる(実害はないが無意味な操作になる)。
+> 手順2の`<対象のid>`などのプレースホルダーは実際の値に置き換えること。置き換えずに実行すると`select`が何にもマッチせず、データは変更されないままファイルだけが書き込まれる(実害はないが無意味な操作になる)。
 
 > [!NOTE]
 > `--if-match`により、他の書き込み(新規アップロード等)と競合した場合は失敗して上書き事故を防ぐ。412エラーで失敗した場合はETagを再取得してやり直す。
