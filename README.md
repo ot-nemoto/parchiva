@@ -236,6 +236,9 @@ aws cloudwatch get-metric-statistics \
 > [!NOTE]
 > ログの配信には数分〜(場合により)数時間の遅延がある。配信頻度は1時間に複数回で、アクセスが無い時間帯のログファイルは生成されない。
 
+> [!NOTE]
+> 現時点でこのスタック内の`pdf-archive-logs-`で始まるバケットは`LogBucket`の1つのみのため、下記のクエリで一意に取得できる。将来同じプレフィックスのバケットが増えた場合はこのクエリが複数件返すようになるので、その際は`--query`にリージョン名などの条件を追加して絞り込むこと。
+
 **1. ログファイルの一覧を確認する**
 
 ```sh
@@ -254,13 +257,13 @@ aws s3 cp "s3://$LOG_BUCKET/cloudfront/<ログファイル名>" /tmp/cf-log.gz
 [標準ログのフィールド定義](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/standard-logs-reference.html)上、5列目が`c-ip`(アクセス元IP)、9列目が`sc-status`(HTTPステータスコード)。`#`で始まる行はヘッダー/コメントなので除外する。
 
 ```sh
-zcat /tmp/cf-log.gz | grep -v '^#'
+zcat /tmp/cf-log.gz | awk '!/^#/'
 ```
 
 Basic認証失敗(401)をIPごとに集計する例:
 
 ```sh
-zcat /tmp/cf-log.gz | grep -v '^#' | awk -F'\t' '$9 == 401 {print $5}' | sort | uniq -c | sort -rn
+zcat /tmp/cf-log.gz | awk -F'\t' '!/^#/ && $9 == 401 {print $5}' | sort | uniq -c | sort -rn
 ```
 
 ### Basic認証の資格情報を確認する

@@ -38,6 +38,7 @@ flowchart LR
     subgraph Storage["S3"]
         WebBucket["WebBucket<br/>(静的サイト)"]
         DataBucket["DataBucket<br/>objects/*.pdf<br/>manifest.json"]
+        LogBucket["LogBucket<br/>(アクセスログ, 90日で自動削除)"]
     end
 
     subgraph Compute["Lambda"]
@@ -58,6 +59,7 @@ flowchart LR
     Browser -- "GET /, /manifest.json, /objects/*" --> CFront
     CFront --> WebBucket
     CFront --> DataBucket
+    CFront -- "アクセスログ配信" --> LogBucket
 
     Uploader -- "1.title/attributes" --> LambdaA
     LambdaA -- "2.presigned URL発行<br/>pendingエントリ追加" --> DataBucket
@@ -78,7 +80,8 @@ flowchart LR
 |---|---|
 | S3 `DataBucket` | PDF本体(`objects/{id}.pdf`)と `manifest.json` を格納。非公開、SSE-S3暗号化 |
 | S3 `WebBucket` | 静的サイト(`index.html`, `app.js`, `style.css`)。非公開 |
-| CloudFront Distribution | OAC経由で上記2バケットをオリジンとする単一ディストリビューション |
+| S3 `LogBucket` | CloudFront標準アクセスログの配信先。非公開、90日でLifecycle自動削除(詳細はセクション10) |
+| CloudFront Distribution | OAC経由でWebBucket/DataBucketをオリジンとし、LogBucketへアクセスログを配信する単一ディストリビューション |
 | Lambda `issue-upload-url` | presigned PUT URL発行 + manifestにpendingエントリ作成 |
 | Lambda `update-manifest` | S3 ObjectCreatedイベント契機でpending→confirmed |
 | Lambda `cleanup-pending` | 運用者がAWS CLIで手動実行、期限切れpendingを削除/自己修復(定期実行は不要。取りこぼしが頻発するようなら将来EventBridge Scheduler化を検討) |
@@ -248,3 +251,4 @@ repo/
   - `objectOwnership: BUCKET_OWNER_PREFERRED`でACLを有効化する必要がある(CloudFrontの標準ログ配信は`bucket-owner-full-control`のACL付与に依存しており、S3の2023年以降のデフォルト(ACL無効)のままでは配信に失敗する)
   - `removalPolicy: DESTROY` + `autoDeleteObjects: true`(ログは再生成不可な一次データではなく、Lifecycleでも自動削除する運用データのため。`DataBucket`とは異なり`WebBucket`と同じ扱い)
   - Lifecycleルールで90日後に自動削除(コスト最小化と、調査に必要な期間の確保のバランスで決定)
+- **スコープ: このログは事後調査のための可視化であり、進行中の攻撃を自動的に遮断する仕組みではない**(配信自体に数分〜数時間の遅延があるため、リアルタイム防御には使えない)。WAFのレート制限ルールやCloudFrontディストリビューションの自動無効化といった能動的な防御策は別途検討中で、このログはその判断材料としても使う想定

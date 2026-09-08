@@ -46,15 +46,23 @@ test("DataBucket is encrypted, fully blocked from public access, and retained on
 test("only DataBucket is retained - WebBucket and LogBucket are safe to auto-delete", () => {
   const template = synthTemplate();
 
-  const retainedBuckets = template.findResources("AWS::S3::Bucket", {
-    DeletionPolicy: "Retain",
-  });
-  const destroyableBuckets = template.findResources("AWS::S3::Bucket", {
-    DeletionPolicy: "Delete",
-  });
-
-  assert.equal(Object.keys(retainedBuckets).length, 1);
-  assert.equal(Object.keys(destroyableBuckets).length, 2);
+  const buckets = template.findResources("AWS::S3::Bucket");
+  // Bound to each bucket's own logical id (not just an overall count), so a
+  // regression that flips *which* bucket is retained - e.g. DataBucket
+  // losing RETAIN while LogBucket gains it - can't hide behind a matching
+  // 1-retained/2-destroyable total.
+  for (const prefix of ["DataBucket", "WebBucket", "LogBucket"]) {
+    const [id, bucket] =
+      Object.entries(buckets).find(([bucketId]) =>
+        bucketId.startsWith(prefix),
+      ) ?? [];
+    assert.ok(id && bucket, `expected a bucket with logical id "${prefix}*"`);
+    assert.equal(
+      bucket.DeletionPolicy,
+      prefix === "DataBucket" ? "Retain" : "Delete",
+      `${prefix} has the wrong DeletionPolicy`,
+    );
+  }
 });
 
 test("manifest.json seed only runs on create, guarded by IfNoneMatch", () => {
@@ -335,8 +343,31 @@ test("the Basic Auth CloudFront Function embeds the given credentials, not the p
   );
 });
 
-test("CloudFront standard logging is enabled, targeting a bucket with ACLs enabled for log delivery", () => {
+function findBucketByLogicalIdPrefix(
+  template: Template,
+  prefix: string,
+): [string, ReturnType<Template["findResources"]>[string]] {
+  const buckets = template.findResources("AWS::S3::Bucket");
+  const entry = Object.entries(buckets).find(([id]) => id.startsWith(prefix));
+  assert.ok(
+    entry,
+    `expected a bucket with logical id starting with "${prefix}"`,
+  );
+  return entry as [string, ReturnType<Template["findResources"]>[string]];
+}
+
+test("CloudFront standard logging targets the LogBucket specifically, which has ACLs enabled for log delivery", () => {
   const template = synthTemplate();
+
+  const [logBucketId, logBucket] = findBucketByLogicalIdPrefix(
+    template,
+    "LogBucket",
+  );
+  // CloudFront's log delivery grants itself access via a bucket-owner-full-
+  // control ACL; S3's 2023+ default (ACLs disabled) would silently break it.
+  assert.deepEqual(logBucket.Properties.OwnershipControls, {
+    Rules: [{ ObjectOwnership: "BucketOwnerPreferred" }],
+  });
 
   const [distribution] = Object.values(
     template.findResources("AWS::CloudFront::Distribution"),
@@ -344,33 +375,24 @@ test("CloudFront standard logging is enabled, targeting a bucket with ACLs enabl
   const logging = distribution.Properties.DistributionConfig.Logging;
   assert.ok(logging, "expected DistributionConfig.Logging to be set");
   assert.equal(logging.Prefix, "cloudfront/");
-
-  // CloudFront's log delivery grants itself access via a bucket-owner-full-
-  // control ACL; S3's 2023+ default (ACLs disabled) would silently break it.
-  template.hasResourceProperties(
-    "AWS::S3::Bucket",
-    Match.objectLike({
-      OwnershipControls: {
-        Rules: [{ ObjectOwnership: "BucketOwnerPreferred" }],
-      },
-    }),
-  );
+  // Bound to LogBucket's own logical id, not just "some bucket with the
+  // right ownership settings" - guards against Logging.Bucket ever pointing
+  // at a different (e.g. WebBucket) resource while an orphaned LogBucket
+  // still happens to satisfy the ownership assertion above.
+  assert.deepEqual(logging.Bucket, {
+    "Fn::GetAtt": [logBucketId, "RegionalDomainName"],
+  });
 });
 
 test("LogBucket auto-expires objects after 90 days and isn't retained on delete", () => {
   const template = synthTemplate();
 
-  template.hasResource("AWS::S3::Bucket", {
-    DeletionPolicy: "Delete",
-    UpdateReplacePolicy: "Delete",
-    Properties: Match.objectLike({
-      LifecycleConfiguration: {
-        Rules: [Match.objectLike({ ExpirationInDays: 90, Status: "Enabled" })],
-      },
-      OwnershipControls: Match.objectLike({
-        Rules: [{ ObjectOwnership: "BucketOwnerPreferred" }],
-      }),
-    }),
+  const [, logBucket] = findBucketByLogicalIdPrefix(template, "LogBucket");
+
+  assert.equal(logBucket.DeletionPolicy, "Delete");
+  assert.equal(logBucket.UpdateReplacePolicy, "Delete");
+  assert.deepEqual(logBucket.Properties.LifecycleConfiguration, {
+    Rules: [{ ExpirationInDays: 90, Status: "Enabled" }],
   });
 });
 
