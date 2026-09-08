@@ -90,13 +90,17 @@ aws s3api copy-object \
 
 ### DLQ(失敗した`update-manifest`呼び出し)を確認する
 
+> [!NOTE]
+> 現時点でスタック内のSQSキューは`update-manifest`用DLQの1つのみのため、下記のクエリで一意に取得できる。将来別のキューが追加された場合はこのクエリが複数件返すようになるので、その際は`--query`にキュー名などの条件を追加して絞り込むこと。
+
 ```sh
 DLQ_URL=$(aws cloudformation describe-stack-resources \
   --stack-name pdf-archive-stack \
   --query "StackResources[?ResourceType=='AWS::SQS::Queue'].PhysicalResourceId" \
   --output text)
 
-aws sqs receive-message --queue-url "$DLQ_URL" --max-number-of-messages 10
+# --wait-time-seconds で長時間ポーリングにし、メッセージの取りこぼしを防ぐ
+aws sqs receive-message --queue-url "$DLQ_URL" --max-number-of-messages 10 --wait-time-seconds 5
 ```
 
 メッセージがあれば、`requestPayload`から対象のS3オブジェクトキーを確認できる。原因を解消した後、対象の`pending`エントリはそのオブジェクトが実在すれば`cleanup-pending`の手動実行で`confirmed`に自己修復される(下記参照)。確認後、不要なメッセージは`aws sqs purge-queue --queue-url "$DLQ_URL"`で削除できる。
