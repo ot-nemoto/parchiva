@@ -27,7 +27,6 @@ import {
   Bucket,
   BucketEncryption,
   EventType,
-  ObjectOwnership,
 } from "aws-cdk-lib/aws-s3";
 import { BucketDeployment, Source } from "aws-cdk-lib/aws-s3-deployment";
 import { LambdaDestination } from "aws-cdk-lib/aws-s3-notifications";
@@ -176,26 +175,6 @@ export class PdfArchiveStack extends Stack {
     dataBucket.grantRead(cleanupPendingFn, MANIFEST_KEY);
     dataBucket.grantPut(cleanupPendingFn, MANIFEST_KEY);
 
-    // CloudFront standard logging (used to identify brute-force Basic Auth
-    // attempts by source IP - CloudWatch metrics alone are aggregate-only).
-    // ACLs must stay enabled here: CloudFront's log delivery grants itself
-    // access via a bucket-owner-full-control ACL, which S3's 2023+ default
-    // (ACLs disabled) would silently reject.
-    const logBucket = new Bucket(this, "LogBucket", {
-      bucketName: `${NAMING_PREFIX}-logs-${this.account}-${this.region}`,
-      objectOwnership: ObjectOwnership.BUCKET_OWNER_PREFERRED,
-      blockPublicAccess: BlockPublicAccess.BLOCK_ALL,
-      enforceSSL: true,
-      // Regenerable operational data, not the original PDFs - safe to
-      // discard on stack teardown, same reasoning as WebBucket.
-      removalPolicy: RemovalPolicy.DESTROY,
-      autoDeleteObjects: true,
-      lifecycleRules: [
-        // Balances cost against having enough history for an investigation.
-        { expiration: Duration.days(90) },
-      ],
-    });
-
     const webOrigin = S3BucketOrigin.withOriginAccessControl(webBucket);
     const dataOrigin = S3BucketOrigin.withOriginAccessControl(dataBucket);
 
@@ -267,9 +246,6 @@ export class PdfArchiveStack extends Stack {
       // Without this, requests to the bare domain (empty S3 key) 403 instead
       // of serving the static site's listing page.
       defaultRootObject: "index.html",
-      enableLogging: true,
-      logBucket,
-      logFilePrefix: "cloudfront/",
       defaultBehavior: withBasicAuth({
         origin: webOrigin,
         viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
