@@ -1,0 +1,113 @@
+# xxxapp - PDF配信システム
+
+約500MBまでのPDFをS3 + CloudFrontで配信する個人用アーカイブシステム。設計の詳細は[docs/pdf-distribution-design.md](docs/pdf-distribution-design.md)を参照。
+
+このドキュメントは、運用者(自分)がPDFをアップロードするための実行手順。
+
+## 前提条件
+
+- このプロジェクトのAWSアカウントにアクセスできるAWS CLIの認証情報が設定済み
+- [jq](https://jqlang.github.io/jq/)がインストール済み
+
+## PDFをアップロードする
+
+### 1. presigned URLを発行する
+
+`issue-upload-url` Lambdaを呼び出し、アップロード先のpresigned URLを発行する。
+
+> [!NOTE]
+> Lambda Function URL(IAM認証)への直接SigV4署名HTTP呼び出しは、`aws login`のようなDPoPバインド型の認証情報を使っている環境では動作しない(標準的なSigV4署名では検証が通らない)。そのため、Lambdaの標準Invoke API経由(`aws lambda invoke`)で呼び出す。
+
+```sh
+aws lambda invoke \
+  --function-name pdf-archive-issue-upload-url \
+  --cli-binary-format raw-in-base64-out \
+  --payload "$(jq -n --arg body '{"title":"タイトル","attributes":{"category":"分類","tags":["タグ1","タグ2"],"description":"説明文","publishedDate":"2026-01-01"}}' '{body: $body, isBase64Encoded: false}')" \
+  /tmp/upload-response.json
+
+cat /tmp/upload-response.json | jq -r '.body | fromjson'
+```
+
+`title`のみ必須、`attributes`配下はすべて任意。不要な項目は省略してよい(例: `'{"title":"タイトル"}'`)。
+
+出力例:
+
+```json
+{
+  "id": "a1b2c3...",
+  "key": "objects/a1b2c3....pdf",
+  "uploadUrl": "https://....s3.ap-northeast-1.amazonaws.com/objects/a1b2c3....pdf?X-Amz-...",
+  "expiresIn": 900
+}
+```
+
+### 2. presigned URLへPDFをアップロードする
+
+```sh
+UPLOAD_URL=$(cat /tmp/upload-response.json | jq -r '.body | fromjson | .uploadUrl')
+
+curl -sS -T ./document.pdf -H "Content-Type: application/pdf" "$UPLOAD_URL"
+```
+
+> [!IMPORTANT]
+> `-H "Content-Type: application/pdf"` を必ず指定すること。presigned URLは`Content-Type`ヘッダーを強制しない(署名対象に含まれない)ため、省略すると`binary/octet-stream`として保存され、ブラウザでPDFとして正しく扱われない場合がある。
+
+### 3. アップロードが反映されたことを確認する
+
+`update-manifest` LambdaがS3イベントを契機に自動で`pending` → `confirmed`に更新する(通常は数秒以内)。
+
+```sh
+curl -s https://pdf.nemoto.click/manifest.json | jq '.items[] | select(.id == "'"$(cat /tmp/upload-response.json | jq -r '.body | fromjson | .id')"'")'
+```
+
+`"status": "confirmed"`になっていればアップロード完了。`https://pdf.nemoto.click/`の一覧にも表示される。
+
+## トラブルシューティング
+
+### presigned URLの有効期限が切れた
+
+presigned URLの有効期限は15分(`expiresIn: 900`)。期限切れ後にPUTすると署名エラーで失敗する。手順1からやり直して新しいURLを発行する(古いURLに対応する`pending`エントリは、24時間経過後に`cleanup-pending`が自動的に削除する。手動で早く消したい場合は下記「`cleanup-pending`を手動実行する」を参照)。
+
+### `Content-Type`を指定し忘れてアップロードしてしまった
+
+S3オブジェクト自体を再アップロードせずにメタデータだけ修正できる:
+
+```sh
+DATA_BUCKET=$(aws s3api list-buckets --query "Buckets[?starts_with(Name, 'pdf-archive-data-')].Name" --output text)
+KEY="objects/a1b2c3....pdf"  # 対象のkey
+
+aws s3api copy-object \
+  --bucket "$DATA_BUCKET" \
+  --copy-source "$DATA_BUCKET/$KEY" \
+  --key "$KEY" \
+  --content-type application/pdf \
+  --metadata-directive REPLACE
+```
+
+### アップロードしたのに`pending`のまま`confirmed`にならない
+
+通常は数秒で`update-manifest`が確認する。しばらく待っても変わらない場合は、DLQを確認する。
+
+### DLQ(失敗した`update-manifest`呼び出し)を確認する
+
+```sh
+DLQ_URL=$(aws cloudformation describe-stack-resources \
+  --stack-name pdf-archive-stack \
+  --query "StackResources[?ResourceType=='AWS::SQS::Queue'].PhysicalResourceId" \
+  --output text)
+
+aws sqs receive-message --queue-url "$DLQ_URL" --max-number-of-messages 10
+```
+
+メッセージがあれば、`requestPayload`から対象のS3オブジェクトキーを確認できる。原因を解消した後、対象の`pending`エントリはそのオブジェクトが実在すれば`cleanup-pending`の手動実行で`confirmed`に自己修復される(下記参照)。確認後、不要なメッセージは`aws sqs purge-queue --queue-url "$DLQ_URL"`で削除できる。
+
+### `cleanup-pending`を手動実行する
+
+`update-manifest`が取りこぼした`pending`エントリ(24時間超過)の自己修復・削除は自動実行されないため、必要なときに手動で実行する。
+
+```sh
+aws lambda invoke --function-name pdf-archive-cleanup-pending /tmp/cleanup-response.json
+cat /tmp/cleanup-response.json
+```
+
+`{"confirmed": N, "deleted": M}`が返る。
