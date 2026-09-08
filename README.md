@@ -202,3 +202,46 @@ cat /tmp/cleanup-response.json
 ```
 
 `{"confirmed": N, "deleted": M}`が返る。
+
+### 現在のアクセス数を確認する
+
+CloudFrontは`Requests`/`4xxErrorRate`等のメトリクスを追加費用なしでCloudWatchに自動送信している。CloudFrontはグローバルサービスのため、メトリクスは常に`us-east-1`リージョンで確認する。
+
+```sh
+DIST_ID=$(aws cloudfront list-distributions --query "DistributionList.Items[?contains(Aliases.Items, 'pdf.nemoto.click')].Id" --output text)
+
+aws cloudwatch get-metric-statistics \
+  --region us-east-1 \
+  --namespace AWS/CloudFront \
+  --metric-name Requests \
+  --dimensions Name=DistributionId,Value="$DIST_ID" Name=Region,Value=Global \
+  --start-time "$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%S)" \
+  --end-time "$(date -u +%Y-%m-%dT%H:%M:%S)" \
+  --period 3600 \
+  --statistics Sum
+```
+
+`--metric-name`は`4xxErrorRate`(Basic認証失敗の割合の目安)や`BytesDownloaded`にも変更できる。`--period`(秒)を大きくするほど長期間を遡れるが、これはCloudWatch共通の仕様で粒度ごとに保持期間の上限が決まっている。
+
+| `--period` | 粒度 | 保持期間 |
+|---|---|---|
+| 60 | 1分 | 15日 |
+| 300 | 5分 | 63日 |
+| 3600 | 1時間 | 455日(約15ヶ月) |
+
+### Basic認証の資格情報を確認する
+
+`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`をexportしたシェルを閉じてしまった場合など、資格情報を忘れたときは、デプロイ済みのCloudFront Function本体からbase64値を取り出して復元できる(平文でどこにも保存されていないため、この方法以外で確認する手段は無い)。
+
+```sh
+aws cloudfront get-function --name pdf-archive-basic-auth --stage LIVE /tmp/basic-auth-function.js > /dev/null
+grep -o 'expectedCredentials = "[^"]*"' /tmp/basic-auth-function.js
+```
+
+出力される`"..."`内の文字列がbase64値。これを復元する。
+
+```sh
+echo "<上記のbase64値>" | base64 -d
+```
+
+`ユーザー名:パスワード`の形式で復元される。
