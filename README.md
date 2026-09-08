@@ -133,8 +133,10 @@ DATA_BUCKET=$(aws s3api list-buckets --query "Buckets[?starts_with(Name, 'pdf-ar
 
 **1. 対象のidを確認する**
 
+`--if-match`用のETagは、この時点(編集前の内容を読み込むタイミング)でまとめて取得しておく。アップロード直前(手順3)に取得し直すと、その間に他の書き込み(新規アップロード等)があっても検知できず`--if-match`が実質意味を持たなくなるため。
+
 ```sh
-aws s3api get-object --bucket "$DATA_BUCKET" --key manifest.json /tmp/manifest.json > /dev/null
+ETAG=$(aws s3api get-object --bucket "$DATA_BUCKET" --key manifest.json /tmp/manifest.json --query ETag --output text)
 jq -r '.items[] | "\(.id)\t\(.title)\t\(.attributes.tags // [])"' /tmp/manifest.json
 ```
 
@@ -143,11 +145,19 @@ jq -r '.items[] | "\(.id)\t\(.title)\t\(.attributes.tags // [])"' /tmp/manifest.
 下記はtagsを書き換える例。`<対象のid>`/`<新タグ1>`/`<新タグ2>`を実際の値に書き換えてから実行すること。
 
 ```sh
-ETAG=$(aws s3api head-object --bucket "$DATA_BUCKET" --key manifest.json --query ETag --output text)
 jq '(.items[] | select(.id == "<対象のid>") | .attributes.tags) = ["<新タグ1>", "<新タグ2>"]' /tmp/manifest.json > /tmp/manifest-updated.json
 ```
 
 `title`を変えたい場合は`.title = "新しいタイトル"`のように、`.attributes`の他のキー(`category`/`description`/`publishedDate`)も同様の書き方で編集できる。
+
+複数のidをまとめて修正したい場合は、`|`で更新式をつないで1回のjq呼び出しにする(読み込み・書き込みも1回のままでよい)。
+
+```sh
+jq '
+  (.items[] | select(.id == "<id1>") | .attributes.tags) = ["<新タグ1>", "<新タグ2>"]
+  | (.items[] | select(.id == "<id2>") | .title) = "<新しいタイトル>"
+' /tmp/manifest.json > /tmp/manifest-updated.json
+```
 
 **3. アップロードする**
 
@@ -159,7 +169,7 @@ aws s3api put-object --bucket "$DATA_BUCKET" --key manifest.json --body /tmp/man
 > 手順2の`<対象のid>`などのプレースホルダーは実際の値に置き換えること。置き換えずに実行すると`select`が何にもマッチせず、データは変更されないままファイルだけが書き込まれる(実害はないが無意味な操作になる)。
 
 > [!NOTE]
-> `--if-match`により、他の書き込み(新規アップロード等)と競合した場合は失敗して上書き事故を防ぐ。412エラーで失敗した場合はETagを再取得してやり直す。
+> `--if-match`により、他の書き込み(新規アップロード等)と競合した場合は失敗して上書き事故を防ぐ。412エラーで失敗した場合は手順1からやり直す(最新の内容とETagを再取得する)。
 
 ### アップロードしたのに`pending`のまま`confirmed`にならない
 
