@@ -9,6 +9,19 @@
 - このプロジェクトのAWSアカウントにアクセスできるAWS CLIの認証情報が設定済み
 - [jq](https://jqlang.github.io/jq/)がインストール済み
 
+## デプロイする
+
+サイト全体(Web一覧・`objects/*`・`manifest.json`)にBasic認証を掛けているため、`cdk deploy`実行時に認証情報を環境変数で渡す必要がある。リポジトリには一切コミットしない。
+
+```sh
+export BASIC_AUTH_USER="任意のユーザー名"
+export BASIC_AUTH_PASSWORD="任意のパスワード"
+
+npx cdk deploy pdf-archive-stack
+```
+
+環境変数が未設定の場合、`cdk synth`/`cdk deploy`はエラーで停止する。認証情報を変更したい場合も、上記環境変数を変えて再度`cdk deploy`すればよい(CloudFront Functionのコードにbase64化して埋め込まれる形のため、再デプロイが必要)。
+
 ## PDFをアップロードする
 
 ### 1. presigned URLを発行する
@@ -56,11 +69,17 @@ curl -sS -T ./document.pdf -H "Content-Type: application/pdf" "$UPLOAD_URL"
 
 `update-manifest` LambdaがS3イベントを契機に自動で`pending` → `confirmed`に更新する(通常は数秒以内)。
 
+サイト全体にBasic認証を掛けているため(下記「サイトへのアクセス」参照)、`curl`には`-u`で認証情報を渡す。
+
 ```sh
-curl -s https://pdf.nemoto.click/manifest.json | jq '.items[] | select(.id == "'"$(cat /tmp/upload-response.json | jq -r '.body | fromjson | .id')"'")'
+curl -s -u "$BASIC_AUTH_USER:$BASIC_AUTH_PASSWORD" https://pdf.nemoto.click/manifest.json | jq '.items[] | select(.id == "'"$(cat /tmp/upload-response.json | jq -r '.body | fromjson | .id')"'")'
 ```
 
-`"status": "confirmed"`になっていればアップロード完了。`https://pdf.nemoto.click/`の一覧にも表示される。
+`"status": "confirmed"`になっていればアップロード完了。`https://pdf.nemoto.click/`の一覧にも表示される(ブラウザでは初回アクセス時にユーザー名/パスワードの入力を求められる)。
+
+## サイトへのアクセス
+
+Web一覧・PDFダウンロード(`objects/*`)・`manifest.json`のすべてにBasic認証が掛かっている(CloudFront Functionで検証)。ブラウザでは初回のみ入力を求められ、以降はブラウザが認証情報を記憶する(ブラウザを閉じるまでなど。詳細は#21のコメント参照)。認証情報はデプロイ時に指定した`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`(「デプロイする」参照)。
 
 ## トラブルシューティング
 

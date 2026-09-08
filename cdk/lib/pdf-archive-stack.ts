@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   CfnOutput,
@@ -9,7 +10,11 @@ import {
 import type { ICertificate } from "aws-cdk-lib/aws-certificatemanager";
 import {
   CachePolicy,
+  Function as CloudFrontFunction,
   Distribution,
+  FunctionCode,
+  FunctionEventType,
+  FunctionRuntime,
   ViewerProtocolPolicy,
 } from "aws-cdk-lib/aws-cloudfront";
 import { S3BucketOrigin } from "aws-cdk-lib/aws-cloudfront-origins";
@@ -43,6 +48,9 @@ const INITIAL_MANIFEST = JSON.stringify({ version: 1, items: [] });
 export interface PdfArchiveStackProps extends StackProps {
   /** Must be an ACM certificate in us-east-1 (CloudFront's hard requirement). */
   certificate: ICertificate;
+  /** Credentials for the site-wide Basic Auth CloudFront Function. */
+  basicAuthUsername: string;
+  basicAuthPassword: string;
 }
 
 export class PdfArchiveStack extends Stack {
@@ -188,6 +196,32 @@ export class PdfArchiveStack extends Stack {
       maxTtl: Duration.days(365),
     });
 
+    // Site-wide Basic Auth: covers the web listing *and* objects/*, since
+    // object keys are otherwise only protected by being hard to guess (see
+    // docs/pdf-distribution-design.md section 1). Runs on viewer-request, so
+    // it's checked on every request, including ones that would otherwise be
+    // served straight from the CloudFront cache.
+    const basicAuthValue = Buffer.from(
+      `${props.basicAuthUsername}:${props.basicAuthPassword}`,
+    ).toString("base64");
+    const basicAuthFunctionCode = readFileSync(
+      join(__dirname, "basic-auth-function.js"),
+      "utf-8",
+    ).replace("__BASIC_AUTH_VALUE__", basicAuthValue);
+    const basicAuthFunction = new CloudFrontFunction(
+      this,
+      "BasicAuthFunction",
+      {
+        functionName: `${NAMING_PREFIX}-basic-auth`,
+        code: FunctionCode.fromInline(basicAuthFunctionCode),
+        runtime: FunctionRuntime.JS_2_0,
+      },
+    );
+    const basicAuthAssociation = {
+      function: basicAuthFunction,
+      eventType: FunctionEventType.VIEWER_REQUEST,
+    };
+
     const distribution = new Distribution(this, "Distribution", {
       comment: `${NAMING_PREFIX} (${SUBDOMAIN})`,
       domainNames: [SUBDOMAIN],
@@ -199,12 +233,14 @@ export class PdfArchiveStack extends Stack {
         origin: webOrigin,
         viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
         cachePolicy: webCachePolicy,
+        functionAssociations: [basicAuthAssociation],
       },
       additionalBehaviors: {
         [`${OBJECTS_PREFIX}*`]: {
           origin: dataOrigin,
           viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
           cachePolicy: objectsCachePolicy,
+          functionAssociations: [basicAuthAssociation],
         },
         [MANIFEST_KEY]: {
           origin: dataOrigin,
@@ -212,6 +248,7 @@ export class PdfArchiveStack extends Stack {
           // Managed policy with TTLs forced to 0, so manifest.json updates
           // (new uploads, pending->confirmed) show up immediately.
           cachePolicy: CachePolicy.CACHING_DISABLED,
+          functionAssociations: [basicAuthAssociation],
         },
       },
     });
