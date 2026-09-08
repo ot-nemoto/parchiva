@@ -229,6 +229,40 @@ aws cloudwatch get-metric-statistics \
 | 300 | 5分 | 63日 |
 | 3600 | 1時間 | 455日(約15ヶ月) |
 
+### アクセスログ(IPアドレス等)を確認する
+
+上記のCloudWatchメトリクスは集計値のみで、アクセス元IPアドレスや個別リクエストのパス・ステータスコードは含まれない。総当たり攻撃の調査等でこれらが必要な場合は、CloudFrontの標準アクセスログ(S3に保存。90日でLifecycleルールにより自動削除)を参照する。
+
+> [!NOTE]
+> ログの配信には数分〜(場合により)数時間の遅延がある。配信頻度は1時間に複数回で、アクセスが無い時間帯のログファイルは生成されない。
+
+**1. ログファイルの一覧を確認する**
+
+```sh
+LOG_BUCKET=$(aws s3api list-buckets --query "Buckets[?starts_with(Name, 'pdf-archive-logs-')].Name" --output text)
+aws s3 ls "s3://$LOG_BUCKET/cloudfront/" --recursive | tail -20
+```
+
+**2. 対象のログファイルをダウンロードする**
+
+```sh
+aws s3 cp "s3://$LOG_BUCKET/cloudfront/<ログファイル名>" /tmp/cf-log.gz
+```
+
+**3. 内容を確認する**
+
+[標準ログのフィールド定義](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/standard-logs-reference.html)上、5列目が`c-ip`(アクセス元IP)、9列目が`sc-status`(HTTPステータスコード)。`#`で始まる行はヘッダー/コメントなので除外する。
+
+```sh
+zcat /tmp/cf-log.gz | grep -v '^#'
+```
+
+Basic認証失敗(401)をIPごとに集計する例:
+
+```sh
+zcat /tmp/cf-log.gz | grep -v '^#' | awk -F'\t' '$9 == 401 {print $5}' | sort | uniq -c | sort -rn
+```
+
 ### Basic認証の資格情報を確認する
 
 `BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`をexportしたシェルを閉じてしまった場合など、資格情報を忘れたときは、デプロイ済みのCloudFront Function本体からbase64値を取り出して復元できる(平文でどこにも保存されていないため、この方法以外で確認する手段は無い)。

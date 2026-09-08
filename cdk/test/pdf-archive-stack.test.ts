@@ -43,7 +43,7 @@ test("DataBucket is encrypted, fully blocked from public access, and retained on
   });
 });
 
-test("WebBucket is not retained (safe to auto-delete)", () => {
+test("only DataBucket is retained - WebBucket and LogBucket are safe to auto-delete", () => {
   const template = synthTemplate();
 
   const retainedBuckets = template.findResources("AWS::S3::Bucket", {
@@ -54,7 +54,7 @@ test("WebBucket is not retained (safe to auto-delete)", () => {
   });
 
   assert.equal(Object.keys(retainedBuckets).length, 1);
-  assert.equal(Object.keys(destroyableBuckets).length, 1);
+  assert.equal(Object.keys(destroyableBuckets).length, 2);
 });
 
 test("manifest.json seed only runs on create, guarded by IfNoneMatch", () => {
@@ -333,6 +333,45 @@ test("the Basic Auth CloudFront Function embeds the given credentials, not the p
     /__BASIC_AUTH_VALUE__/,
     "the placeholder must always be substituted",
   );
+});
+
+test("CloudFront standard logging is enabled, targeting a bucket with ACLs enabled for log delivery", () => {
+  const template = synthTemplate();
+
+  const [distribution] = Object.values(
+    template.findResources("AWS::CloudFront::Distribution"),
+  );
+  const logging = distribution.Properties.DistributionConfig.Logging;
+  assert.ok(logging, "expected DistributionConfig.Logging to be set");
+  assert.equal(logging.Prefix, "cloudfront/");
+
+  // CloudFront's log delivery grants itself access via a bucket-owner-full-
+  // control ACL; S3's 2023+ default (ACLs disabled) would silently break it.
+  template.hasResourceProperties(
+    "AWS::S3::Bucket",
+    Match.objectLike({
+      OwnershipControls: {
+        Rules: [{ ObjectOwnership: "BucketOwnerPreferred" }],
+      },
+    }),
+  );
+});
+
+test("LogBucket auto-expires objects after 90 days and isn't retained on delete", () => {
+  const template = synthTemplate();
+
+  template.hasResource("AWS::S3::Bucket", {
+    DeletionPolicy: "Delete",
+    UpdateReplacePolicy: "Delete",
+    Properties: Match.objectLike({
+      LifecycleConfiguration: {
+        Rules: [Match.objectLike({ ExpirationInDays: 90, Status: "Enabled" })],
+      },
+      OwnershipControls: Match.objectLike({
+        Rules: [{ ObjectOwnership: "BucketOwnerPreferred" }],
+      }),
+    }),
+  });
 });
 
 test("Basic Auth is associated with all three cache behaviors (default, objects/*, manifest.json)", () => {

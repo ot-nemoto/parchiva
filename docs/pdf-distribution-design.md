@@ -238,3 +238,13 @@ repo/
 4. Lambda実装(issue-upload-url / update-manifest / cleanup-pending)
 5. Web静的ファイル実装
 6. デプロイ・動作確認
+
+## 10. アクセスログ
+
+- CloudFront標準アクセスログ(S3配信、CDKの`Distribution`の`enableLogging`/`logBucket`)を有効化する
+- 目的: CloudWatchメトリクス(`Requests`等)は集計値のみでIPアドレスを含まないため、Basic認証の総当たり攻撃を調査する際にアクセス元IPを特定できない。標準ログにはリクエストごとの`c-ip`/`sc-status`等が記録される([参照](https://github.com/ot-nemoto/xxxapp/issues/28))
+- リアルタイムログ(Kinesis Data Streams配信)ではなく標準ログを選んだ理由: 個人利用の低トラフィックでは配信の数分〜数時間の遅延で十分実用に足り、Kinesisのストリーム費用・設定の複雑さを避けられる
+- ログ保存用に専用の`LogBucket`(S3)を新設する
+  - `objectOwnership: BUCKET_OWNER_PREFERRED`でACLを有効化する必要がある(CloudFrontの標準ログ配信は`bucket-owner-full-control`のACL付与に依存しており、S3の2023年以降のデフォルト(ACL無効)のままでは配信に失敗する)
+  - `removalPolicy: DESTROY` + `autoDeleteObjects: true`(ログは再生成不可な一次データではなく、Lifecycleでも自動削除する運用データのため。`DataBucket`とは異なり`WebBucket`と同じ扱い)
+  - Lifecycleルールで90日後に自動削除(コスト最小化と、調査に必要な期間の確保のバランスで決定)
