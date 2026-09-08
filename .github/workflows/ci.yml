@@ -1,0 +1,58 @@
+name: CI
+
+# See docs/cd-design.md for the design behind this workflow.
+
+on:
+  push:
+    branches: [develop]
+  pull_request:
+    branches: [develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Prevent two cdk deploy runs against the same stack from overlapping (e.g. a
+# push racing a workflow_dispatch); CloudFormation would reject the second
+# with an UPDATE_IN_PROGRESS error rather than queueing it.
+concurrency:
+  group: cdk-deploy-pdf-archive-stack
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+
+  deploy:
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # OIDC - deploy job only, never given to test/PR runs
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          # Must match PRIMARY_REGION in cdk/lib/config.ts - kept in sync by
+          # hand, since this YAML has no way to import the TS constant.
+          aws-region: ap-northeast-1
+      - run: npx cdk deploy pdf-archive-stack --require-approval never
+        env:
+          BASIC_AUTH_USER: ${{ secrets.BASIC_AUTH_USER }}
+          BASIC_AUTH_PASSWORD: ${{ secrets.BASIC_AUTH_PASSWORD }}
