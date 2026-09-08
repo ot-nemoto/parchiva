@@ -11,16 +11,31 @@
 
 ## デプロイする
 
-サイト全体(Web一覧・`objects/*`・`manifest.json`)にBasic認証を掛けているため、`cdk deploy`実行時に認証情報を環境変数で渡す必要がある。リポジトリには一切コミットしない。
+`pdf-archive-stack`(PDF配信本体)の通常の更新は、`develop`ブランチへのマージを契機にGitHub Actions([.github/workflows/ci.yml](.github/workflows/ci.yml))が自動で`cdk deploy`する。手元で手動デプロイする必要は無い。設計の詳細は[docs/cd-design.md](docs/cd-design.md)を参照。
+
+手動での`cdk deploy`が必要になるのは以下のケースのみ:
+
+- `pdf-archive-certificate-stack`(ACM証明書)・`pdf-archive-cicd-stack`(GitHub Actions用のOIDC/IAMロール)自体を変更した時(意図的に自動デプロイの対象外にしている。理由は[docs/cd-design.md](docs/cd-design.md)セクション2参照)
+- GitHub Actionsが使えない状況での緊急デプロイ
+
+これらのスタックはBasic認証の資格情報も必要とする(`cdk/bin/pdf-archive.ts`が対象スタックに関わらず`PdfArchiveStack`を構築するため)。手動デプロイする場合は、リポジトリには一切コミットせず環境変数で渡す。
 
 ```sh
 export BASIC_AUTH_USER="任意のユーザー名"
 export BASIC_AUTH_PASSWORD="任意のパスワード"
 
-npx cdk deploy pdf-archive-stack
+npx cdk deploy <スタック名>
 ```
 
-環境変数が未設定の場合、`cdk synth`/`cdk deploy`はエラーで停止する。認証情報を変更したい場合も、上記環境変数を変えて再度`cdk deploy`すればよい(CloudFront Functionのコードにbase64化して埋め込まれる形のため、再デプロイが必要)。
+環境変数が未設定の場合、`cdk synth`/`cdk deploy`はエラーで停止する。
+
+Basic認証の資格情報を変更したい場合は、GitHub Secrets(`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`)を更新してから、GitHub Actionsの`workflow_dispatch`で`pdf-archive-stack`を再デプロイする(`gh workflow run ci.yml --ref develop`、またはGitHub UIの「Run workflow」)。
+
+```sh
+gh secret set BASIC_AUTH_USER --body "新しいユーザー名"
+gh secret set BASIC_AUTH_PASSWORD --body "新しいパスワード"
+gh workflow run ci.yml --ref develop
+```
 
 ## PDFをアップロードする
 
@@ -89,7 +104,7 @@ curl -sS -T ./document.pdf -H "Content-Type: application/pdf" "$UPLOAD_URL"
 サイト全体にBasic認証を掛けているため(下記「サイトへのアクセス」参照)、`curl`には`-u`で認証情報を渡す。
 
 > [!NOTE]
-> `$BASIC_AUTH_USER`/`$BASIC_AUTH_PASSWORD`は「デプロイする」の手順でexportした環境変数。デプロイした時とは別のターミナル/セッションでこのコマンドを実行する場合は、そのシェルで改めてexportし直す必要がある(exportはシェルセッションごとの一時的な設定で、`cdk deploy`が値を覚えているわけではない)。
+> `$BASIC_AUTH_USER`/`$BASIC_AUTH_PASSWORD`はこのシェルで自分でexportする必要がある環境変数(GitHub Actionsの自動デプロイ導入後は、通常のデプロイ作業で毎回exportするわけではなくなったため、忘れていても不自然ではない)。値を忘れた場合は下記「Basic認証の資格情報を確認する」を参照。
 
 ```sh
 curl -s -u "$BASIC_AUTH_USER:$BASIC_AUTH_PASSWORD" https://pdf.nemoto.click/manifest.json | jq '.items[] | select(.id == "'"$(cat /tmp/upload-response.json | jq -r '.body | fromjson | .id')"'")'
@@ -99,7 +114,7 @@ curl -s -u "$BASIC_AUTH_USER:$BASIC_AUTH_PASSWORD" https://pdf.nemoto.click/mani
 
 ## サイトへのアクセス
 
-Web一覧・PDFダウンロード(`objects/*`)・`manifest.json`のすべてにBasic認証が掛かっている(CloudFront Functionで検証)。ブラウザでは初回のみ入力を求められ、以降はブラウザが認証情報を記憶する(ブラウザを閉じるまでなど。詳細は#21のコメント参照)。認証情報はデプロイ時に指定した`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`(「デプロイする」参照)。
+Web一覧・PDFダウンロード(`objects/*`)・`manifest.json`のすべてにBasic認証が掛かっている(CloudFront Functionで検証)。ブラウザでは初回のみ入力を求められ、以降はブラウザが認証情報を記憶する(ブラウザを閉じるまでなど。詳細は#21のコメント参照)。認証情報はGitHub Secrets(`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`)で管理している。忘れた場合はトラブルシューティングの「Basic認証の資格情報を確認する」を参照。
 
 ## トラブルシューティング
 
