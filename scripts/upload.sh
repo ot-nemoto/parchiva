@@ -29,26 +29,39 @@ description=""
 published_date=""
 tags=()
 
+require_value() {
+  # $1: フラグ名(エラー表示用) $2: 渡された引数の個数($#)
+  if [ "$2" -lt 2 ]; then
+    usage >&2
+    fail "$1 には値の指定が必要です" 1
+  fi
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --title)
-      title="${2:-}"
+      require_value "$1" "$#"
+      title="$2"
       shift 2
       ;;
     --category)
-      category="${2:-}"
+      require_value "$1" "$#"
+      category="$2"
       shift 2
       ;;
     --tag)
-      tags+=("${2:-}")
+      require_value "$1" "$#"
+      tags+=("$2")
       shift 2
       ;;
     --description)
-      description="${2:-}"
+      require_value "$1" "$#"
+      description="$2"
       shift 2
       ;;
     --published-date)
-      published_date="${2:-}"
+      require_value "$1" "$#"
+      published_date="$2"
       shift 2
       ;;
     -h|--help)
@@ -114,9 +127,12 @@ if ! aws lambda invoke \
   fail "presigned URLの発行に失敗しました($FUNCTION_NAME の呼び出し自体が失敗)" 2
 fi
 
-status=$(jq -r '.statusCode' "$response_file")
+status=$(jq -r '.statusCode // empty' "$response_file")
 if [ "$status" != "200" ]; then
-  message=$(jq -r '.body | fromjson | .message // "unknown error"' "$response_file")
+  # 通常はLambdaハンドラ自身が返す {statusCode, body} だが、ハンドラに到達する前の
+  # ランタイムエラー(コールドスタート失敗など)は .body を持たない別形状になりうるため、
+  # try で吸収して両方のケースに対応する。
+  message=$(jq -r 'try (.body | fromjson | .message) catch empty // .errorMessage // "unknown error"' "$response_file" 2>/dev/null || echo "unknown error")
   fail "presigned URLの発行に失敗しました ($message)" 2
 fi
 
@@ -126,7 +142,9 @@ upload_url=$(jq -r '.body | fromjson | .uploadUrl' "$response_file")
 
 # --- 2. PDFアップロード ---
 
-http_code=$(curl -sS -o /dev/null -w "%{http_code}" -T "$pdf_path" -H "Content-Type: application/pdf" "$upload_url")
+if ! http_code=$(curl -sS -o /dev/null -w "%{http_code}" -T "$pdf_path" -H "Content-Type: application/pdf" "$upload_url"); then
+  fail "アップロードに失敗しました(curlが接続できませんでした)" 3
+fi
 case "$http_code" in
   2??) ;;
   *) fail "アップロードに失敗しました(HTTP $http_code)" 3 ;;
@@ -136,7 +154,7 @@ esac
 
 confirmed=false
 manifest_file="$scratch_dir/manifest.json"
-if data_bucket=$(aws s3api list-buckets --query "Buckets[?starts_with(Name, 'pdf-archive-data-')].Name" --output text 2>/dev/null); then
+if data_bucket=$(aws s3api list-buckets --query "Buckets[?starts_with(Name, 'pdf-archive-data-')].Name" --output text 2>/dev/null) && [ -n "$data_bucket" ]; then
   for _ in $(seq 1 "$POLL_ATTEMPTS"); do
     if aws s3api get-object --bucket "$data_bucket" --key manifest.json "$manifest_file" >/dev/null 2>&1; then
       entry_status=$(jq -r --arg id "$id" '.items[] | select(.id == $id) | .status // empty' "$manifest_file" 2>/dev/null || echo "")
