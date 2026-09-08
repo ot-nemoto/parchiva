@@ -24,7 +24,24 @@ npx cdk deploy pdf-archive-stack
 
 ## PDFをアップロードする
 
-### 1. presigned URLを発行する
+`scripts/upload.sh`でpresigned URL発行→アップロード→`confirmed`確認までを1コマンドで実行できる。
+
+```sh
+./scripts/upload.sh ./report.pdf \
+  --title "2026年度 予算計画" \
+  --category 経理 \
+  --tag 重要 --tag 2026年度 \
+  --description "第3四半期の実績を含む" \
+  --published-date 2026-09-01
+```
+
+`--title`のみ必須で、`--category`/`--tag`(複数指定可)/`--description`/`--published-date`は任意。詳細な設計は[docs/upload-script-design.md](docs/upload-script-design.md)を参照。
+
+### 手動での手順
+
+スクリプトが使えない場合や、内部の動作を理解したい場合は以下の手動手順を参照(`scripts/upload.sh`が内部で行っていることと同じ)。
+
+#### 1. presigned URLを発行する
 
 `issue-upload-url` Lambdaを呼び出し、アップロード先のpresigned URLを発行する。
 
@@ -54,7 +71,7 @@ cat /tmp/upload-response.json | jq -r '.body | fromjson'
 }
 ```
 
-### 2. presigned URLへPDFをアップロードする
+#### 2. presigned URLへPDFをアップロードする
 
 ```sh
 UPLOAD_URL=$(cat /tmp/upload-response.json | jq -r '.body | fromjson | .uploadUrl')
@@ -65,7 +82,7 @@ curl -sS -T ./document.pdf -H "Content-Type: application/pdf" "$UPLOAD_URL"
 > [!IMPORTANT]
 > `-H "Content-Type: application/pdf"` を必ず指定すること。presigned URLは`Content-Type`ヘッダーを強制しない(署名対象に含まれない)ため、省略すると`binary/octet-stream`として保存され、ブラウザでPDFとして正しく扱われない場合がある。
 
-### 3. アップロードが反映されたことを確認する
+#### 3. アップロードが反映されたことを確認する
 
 `update-manifest` LambdaがS3イベントを契機に自動で`pending` → `confirmed`に更新する(通常は数秒以内)。
 
