@@ -71,6 +71,9 @@ curl -sS -T ./document.pdf -H "Content-Type: application/pdf" "$UPLOAD_URL"
 
 サイト全体にBasic認証を掛けているため(下記「サイトへのアクセス」参照)、`curl`には`-u`で認証情報を渡す。
 
+> [!NOTE]
+> `$BASIC_AUTH_USER`/`$BASIC_AUTH_PASSWORD`は「デプロイする」の手順でexportした環境変数。デプロイした時とは別のターミナル/セッションでこのコマンドを実行する場合は、そのシェルで改めてexportし直す必要がある(exportはシェルセッションごとの一時的な設定で、`cdk deploy`が値を覚えているわけではない)。
+
 ```sh
 curl -s -u "$BASIC_AUTH_USER:$BASIC_AUTH_PASSWORD" https://pdf.nemoto.click/manifest.json | jq '.items[] | select(.id == "'"$(cat /tmp/upload-response.json | jq -r '.body | fromjson | .id')"'")'
 ```

@@ -320,7 +320,9 @@ test("the Basic Auth CloudFront Function embeds the given credentials, not the p
   template.hasResourceProperties(
     "AWS::CloudFront::Function",
     Match.objectLike({
-      FunctionCode: Match.stringLikeRegexp(`Basic ${expectedValue}`),
+      FunctionCode: Match.stringLikeRegexp(
+        `expectedCredentials = "${expectedValue}"`,
+      ),
     }),
   );
   const [fn] = Object.values(

@@ -9,6 +9,7 @@ import {
 } from "aws-cdk-lib";
 import type { ICertificate } from "aws-cdk-lib/aws-certificatemanager";
 import {
+  type BehaviorOptions,
   CachePolicy,
   Function as CloudFrontFunction,
   Distribution,
@@ -201,13 +202,20 @@ export class PdfArchiveStack extends Stack {
     // docs/pdf-distribution-design.md section 1). Runs on viewer-request, so
     // it's checked on every request, including ones that would otherwise be
     // served straight from the CloudFront cache.
+    //
+    // basic-auth-function.js is loaded as source (not compiled) because
+    // cdk.json always runs this app via ts-node against cdk/bin - if that
+    // ever changes to run compiled output instead, this readFileSync path
+    // would need to move too.
     const basicAuthValue = Buffer.from(
       `${props.basicAuthUsername}:${props.basicAuthPassword}`,
     ).toString("base64");
     const basicAuthFunctionCode = readFileSync(
       join(__dirname, "basic-auth-function.js"),
       "utf-8",
-    ).replace("__BASIC_AUTH_VALUE__", basicAuthValue);
+    )
+      .split("__BASIC_AUTH_VALUE__")
+      .join(basicAuthValue);
     const basicAuthFunction = new CloudFrontFunction(
       this,
       "BasicAuthFunction",
@@ -217,10 +225,19 @@ export class PdfArchiveStack extends Stack {
         runtime: FunctionRuntime.JS_2_0,
       },
     );
-    const basicAuthAssociation = {
-      function: basicAuthFunction,
-      eventType: FunctionEventType.VIEWER_REQUEST,
-    };
+
+    // Every cache behavior must be built through this helper rather than
+    // attaching functionAssociations by hand, so Basic Auth can't be
+    // forgotten on some future 4th behavior.
+    const withBasicAuth = (behavior: BehaviorOptions): BehaviorOptions => ({
+      ...behavior,
+      functionAssociations: [
+        {
+          function: basicAuthFunction,
+          eventType: FunctionEventType.VIEWER_REQUEST,
+        },
+      ],
+    });
 
     const distribution = new Distribution(this, "Distribution", {
       comment: `${NAMING_PREFIX} (${SUBDOMAIN})`,
@@ -229,27 +246,24 @@ export class PdfArchiveStack extends Stack {
       // Without this, requests to the bare domain (empty S3 key) 403 instead
       // of serving the static site's listing page.
       defaultRootObject: "index.html",
-      defaultBehavior: {
+      defaultBehavior: withBasicAuth({
         origin: webOrigin,
         viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
         cachePolicy: webCachePolicy,
-        functionAssociations: [basicAuthAssociation],
-      },
+      }),
       additionalBehaviors: {
-        [`${OBJECTS_PREFIX}*`]: {
+        [`${OBJECTS_PREFIX}*`]: withBasicAuth({
           origin: dataOrigin,
           viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
           cachePolicy: objectsCachePolicy,
-          functionAssociations: [basicAuthAssociation],
-        },
-        [MANIFEST_KEY]: {
+        }),
+        [MANIFEST_KEY]: withBasicAuth({
           origin: dataOrigin,
           viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
           // Managed policy with TTLs forced to 0, so manifest.json updates
           // (new uploads, pending->confirmed) show up immediately.
           cachePolicy: CachePolicy.CACHING_DISABLED,
-          functionAssociations: [basicAuthAssociation],
-        },
+        }),
       },
     });
 
