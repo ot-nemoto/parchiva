@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { App } from "aws-cdk-lib";
+import { requireEnv } from "../../lambda/common/env";
 import { CertificateStack } from "../lib/certificate-stack";
 import {
   CERTIFICATE_REGION,
@@ -26,4 +27,7 @@ new PdfArchiveStack(app, `${NAMING_PREFIX}-stack`, {
   env: { account, region: PRIMARY_REGION },
   crossRegionReferences: true,
   certificate: certificateStack.certificate,
+  // Never committed: set these in the shell before `cdk deploy` (see README).
+  basicAuthUsername: requireEnv("BASIC_AUTH_USER"),
+  basicAuthPassword: requireEnv("BASIC_AUTH_PASSWORD"),
 });

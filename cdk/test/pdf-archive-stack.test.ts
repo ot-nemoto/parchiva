@@ -19,6 +19,8 @@ function synthTemplate(): Template {
   const stack = new PdfArchiveStack(app, "TestStack", {
     env: { account: "123456789012", region: "ap-northeast-1" },
     certificate,
+    basicAuthUsername: "test-user",
+    basicAuthPassword: "test-password",
   });
   return Template.fromStack(stack);
 }
@@ -306,4 +308,49 @@ test("web/ deploys to WebBucket and invalidates only the deployed web paths (not
       DistributionPaths: ["/", "/index.html", "/app.js", "/style.css"],
     }),
   );
+});
+
+test("the Basic Auth CloudFront Function embeds the given credentials, not the placeholder", () => {
+  const template = synthTemplate();
+
+  const expectedValue = Buffer.from("test-user:test-password").toString(
+    "base64",
+  );
+
+  template.hasResourceProperties(
+    "AWS::CloudFront::Function",
+    Match.objectLike({
+      FunctionCode: Match.stringLikeRegexp(
+        `expectedCredentials = "${expectedValue}"`,
+      ),
+    }),
+  );
+  const [fn] = Object.values(
+    template.findResources("AWS::CloudFront::Function"),
+  );
+  assert.doesNotMatch(
+    fn.Properties.FunctionCode,
+    /__BASIC_AUTH_VALUE__/,
+    "the placeholder must always be substituted",
+  );
+});
+
+test("Basic Auth is associated with all three cache behaviors (default, objects/*, manifest.json)", () => {
+  const template = synthTemplate();
+
+  const [distribution] = Object.values(
+    template.findResources("AWS::CloudFront::Distribution"),
+  );
+  const config = distribution.Properties.DistributionConfig;
+  const behaviors = [config.DefaultCacheBehavior, ...config.CacheBehaviors];
+
+  assert.equal(behaviors.length, 3);
+  for (const behavior of behaviors) {
+    assert.deepEqual(
+      behavior.FunctionAssociations.map(
+        (association: { EventType: string }) => association.EventType,
+      ),
+      ["viewer-request"],
+    );
+  }
 });
