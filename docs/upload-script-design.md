@@ -50,18 +50,18 @@
    - 発行された`uploadUrl`へ`curl -T <PDFパス> -H "Content-Type: application/pdf"`
    - HTTPステータスが200系でない場合はエラー内容を表示して終了(exit code 3)
 4. **確認(ポーリング)**
-   - `https://pdf.nemoto.click/manifest.json`を`-u "$BASIC_AUTH_USER:$BASIC_AUTH_PASSWORD"`付きでポーリングし、対象`id`のエントリが`confirmed`になるまで待つ
-   - 最大30秒、1秒間隔でリトライ
+   - Web(CloudFront・Basic認証)経由ではなく、CLIで完結させるため`aws s3api get-object`で`manifest.json`を直接取得してポーリングする(READMEのトラブルシューティングと同じ`aws s3api list-buckets --query "Buckets[?starts_with(Name, 'pdf-archive-data-')].Name"`でバケット名を都度取得)
+   - 対象`id`のエントリが`confirmed`になるまで待つ。最大30秒、1秒間隔でリトライ
    - タイムアウトしても失敗扱いにはしない(アップロード自体は成功しているため)。「反映待ちの可能性があります、後ほど手動で確認してください」という警告を表示して正常終了(exit code 0)
 5. **結果表示**
    - 成功時: `id`・ダウンロードURL(`https://pdf.nemoto.click/objects/{id}.pdf`)・(確認できた場合)`confirmed`になった旨を標準出力に表示
 
-## 未確定事項と推奨案
+## 決定事項
 
 ### 1. 確認ステップを自動ポーリングするか
 
-- **推奨: する**。運用者はBasic認証情報(`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`)をサイト閲覧のためどのみち把握している必要があるため、スクリプトの前提条件として追加してもハードルは上がらない。「実行して終わったら確認済み」という一番シンプルな体験になる
-- タイムアウト時は失敗扱いにしない(上記フロー4参照)。`update-manifest`は通常数秒で確認するため、タイムアウトは稀なケース
+- **する。ただしWeb(CloudFront・Basic認証)経由ではなくCLIベースで行う**。`aws s3api get-object`で`manifest.json`を直接取得するため、Basic認証情報は不要。他のステップ(presigned URL発行、確認)と同じくaws-cliの認証情報のみで完結する
+- タイムアウト時は失敗扱いにしない(処理フロー4参照)。`update-manifest`は通常数秒で確認するため、タイムアウトは稀なケース
 
 ### 2. `--tag`複数指定の実装方法
 
@@ -73,11 +73,11 @@
 
 ### 3. ファイルサイズチェックの要否
 
-- **推奨: 警告のみ、ブロックしない**。design doc上「約500MB」は目安であり、システム側(presigned URL、S3)に技術的な上限チェックの実装は無い。スクリプト側で500MBを超えるファイルに警告を出すが、アップロード自体は続行する
+- **実装しない**。現時点で作業者は運用者本人のみであり、誤って過大なファイルをアップロードするリスクは低いため、チェックを追加する価値がない。将来、他の人が使うようになった場合に再検討する
 
 ### 4. エラーハンドリングの粒度
 
-- **推奨**: 各ステップ(引数バリデーション/presigned URL発行/PUT/確認)ごとに異なるexit codeを割り当て、失敗箇所が一目でわかるようにする
+- 各ステップ(引数バリデーション/presigned URL発行/PUT/確認)ごとに異なるexit codeを割り当て、失敗箇所が一目でわかるようにする
   - 1: 引数エラー
   - 2: presigned URL発行失敗
   - 3: アップロード(PUT)失敗
