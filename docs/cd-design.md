@@ -39,11 +39,17 @@
 - アタッチするポリシー: `sts:AssumeRole`を以下のARNに対してのみ許可(`ap-northeast-1`・`us-east-1`の両リージョン分)
   - `arn:aws:iam::{account}:role/cdk-hnb659fds-deploy-role-{account}-*`
   - `arn:aws:iam::{account}:role/cdk-hnb659fds-file-publishing-role-{account}-*`
-  - `arn:aws:iam::{account}:role/cdk-hnb659fds-lookup-role-{account}-*`
+  - `arn:aws:iam::{account}:role/cdk-hnb659fds-lookup-role-{account}-*`(現時点でこのプロジェクトは`.fromLookup()`等のCDKコンテキストルックアップを一切使っていないため今は不要だが、`lookup-role`自体がbootstrap側で読み取り専用の狭い権限しか持たないため、将来ルックアップを使うスタックが追加された時に権限設計を変更し忘れないよう先取りで許可しておく)
 
 ### IaC化
 
 このプロジェクトは全てCDKで管理する方針のため、OIDCプロバイダ・IAMロールも新規スタック`cdk/lib/cicd-stack.ts`として定義する。スタック名は`pdf-archive-cicd-stack`とする(既存の`pdf-archive-stack`/`pdf-archive-certificate-stack`と同じ命名規則。OIDCプロバイダ+IAMロールに加えて将来的にActionsまわりのリソースが増える可能性を考え、「GitHub OIDC」のような狭い名前ではなく「CI/CD」を表す汎用的な名前にした)。他のスタック同様、初回のみ運用者が手元で`cdk deploy pdf-archive-cicd-stack`を手動実行して作成する(この初回だけは「デプロイを自動化するためのデプロイ」なので手動が必須。以後の`pdf-archive-stack`の更新はGitHub Actions経由になる)。
+
+> [!IMPORTANT]
+> [cdk/bin/pdf-archive.ts](../cdk/bin/pdf-archive.ts)は`PdfArchiveStack`を無条件に(対象スタックに関わらず)構築するため、`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`未設定だと`requireEnv`がエラーを出してCDK Appの合成自体が失敗する。`pdf-archive-cicd-stack`自体はBasic認証と無関係だが、`cdk deploy pdf-archive-cicd-stack`を手動実行する際もこの2つの環境変数をexportしておく必要がある(既存の値の復元方法はREADME「Basic認証の資格情報を確認する」参照)。
+
+> [!NOTE]
+> `pdf-archive-certificate-stack`と`pdf-archive-cicd-stack`自体は、このワークフローの自動デプロイ対象に含めない(セクション7のデプロイジョブは`pdf-archive-stack`のみを対象とする)。理由は2つ: (1) 証明書スタックは初回作成後ほぼ変更が無い、(2) `cicd-stack`はパイプライン自身の権限を定義するスタックであり、パイプライン自身にそのスタックを変更する権限を持たせる(自己改変)のはセキュリティ上避けるべき設計。そのため、これら2つのスタックを将来変更する場合は、これまでと同様に運用者が手元で`cdk deploy <スタック名>`を手動実行する運用を維持する。CIのテストジョブはsynthのみでこれを検知しない(テストが green でもこれらのスタックの変更が実環境に反映されているとは限らない)ため、その旨をREADMEにも明記する(セクション9参照)。
 
 - `OpenIdConnectProvider`(`aws-cdk-lib/aws-iam`)でプロバイダを作成(1つのAWSアカウントに1つで足りる。将来他リポジトリでも使えるが、信頼ポリシーはこのロールではリポジトリ・ブランチで絞る)
 - `Role`に上記の信頼ポリシー・ポリシーを設定
@@ -54,7 +60,7 @@
 現在README「デプロイする」で運用者が手動exportしている`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`を、GitHub Encrypted Secretsに移す。
 
 - 既存の値は、README「Basic認証の資格情報を確認する」の手順(デプロイ済みCloudFront Functionからbase64値を復元)で取得し、`gh secret set BASIC_AUTH_USER`/`gh secret set BASIC_AUTH_PASSWORD`で登録する(1回だけの手動作業)
-- 以後、資格情報を変更したい場合はGitHub Secretsを更新して`workflow_dispatch`で再デプロイする(README側の手順もこの流れに更新する)
+- 以後、資格情報を変更したい場合はGitHub Secretsを更新して`workflow_dispatch`で再デプロイする(README側の手順更新はセクション9参照)
 
 ## 4. テストゲート
 
@@ -66,7 +72,10 @@ npm run check
 npm test
 ```
 
-`test`ジョブはAWS認証情報を必要としない(CDKのユニットテストは`synthTemplate()`でスタックをsynthするだけで実AWSには接続しない。ただし`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`環境変数は必要 — [cdk/bin/pdf-archive.ts](../cdk/bin/pdf-archive.ts)の`requireEnv`参照。CI用に固定のダミー値をワークフロー内で設定してよい。実際の認証情報を使う必要はない)。
+`test`ジョブはAWS認証情報も環境変数も一切不要(CDKのユニットテストは`synthTemplate()`でスタックをsynthするだけで実AWSには接続しない。既存の[cdk/test/pdf-archive-stack.test.ts](../cdk/test/pdf-archive-stack.test.ts)等は`PdfArchiveStack`を直接インスタンス化し、`basicAuthUsername`/`basicAuthPassword`にリテラル値を渡している。`requireEnv`を呼ぶ[cdk/bin/pdf-archive.ts](../cdk/bin/pdf-archive.ts)自体は`npm test`の対象に一切含まれず実行されない)。
+
+> [!NOTE]
+> つまり現在の`npm test`は実際のデプロイ経路である`cdk/bin/pdf-archive.ts`(2つのスタックの結線・`requireEnv`のガード)を一切カバーしていない。デプロイ前ゲートとして機能するのは`cdk deploy`コマンド自体がAppを合成する時点であり、CIの`test`ジョブはそれより手前の単体テストに過ぎない。実用上は問題無いが、このCD自動化を安全網として過信しないための注記として残す。
 
 ## 5. 環境構成
 
@@ -91,20 +100,24 @@ on:
   workflow_dispatch:
 
 permissions:
-  id-token: write   # OIDC用(deployジョブのみ実際に使用)
   contents: read
+
+# develop へのpush・workflow_dispatchが短時間に重なっても、同じCloudFormation
+# スタックへの cdk deploy が並行実行されないようにする(2重実行はCloudFormation
+# 側で UPDATE_IN_PROGRESS エラーになり、CI枠の浪費や中途半端な状態を招く)。
+concurrency:
+  group: cdk-deploy-pdf-archive-stack
+  cancel-in-progress: false
 
 jobs:
   test:
     runs-on: ubuntu-latest
-    env:
-      BASIC_AUTH_USER: ci-dummy-user
-      BASIC_AUTH_PASSWORD: ci-dummy-password
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+          cache: npm
       - run: npm ci
       - run: npm run check
       - run: npm test
@@ -113,15 +126,21 @@ jobs:
     needs: test
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
+    permissions:
+      id-token: write   # OIDC用。deployジョブだけに付与し、test(PR含む)には渡さない
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+          cache: npm
       - run: npm ci
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          # cdk/lib/config.ts の PRIMARY_REGION と手動で一致させること(YAML側
+          # からTSの定数を直接参照する手段は無いため、変更時は両方を更新する)
           aws-region: ap-northeast-1
       - run: npx cdk deploy pdf-archive-stack --require-approval never
         env:
@@ -139,6 +158,14 @@ jobs:
 `npm ci`は現行の`package-lock.json`と整合していることを確認済み(`npm ci --dry-run`でエラー無し)。
 
 `package.json`に`engines`フィールドは現時点で無い(`.nvmrc`も無し)。CIワークフロー側で`node-version: 24`を明示すれば足りるため、このIssueのスコープでは`engines`フィールドの新設は行わない(バージョンのズレを機械的に防ぎたくなった場合の将来対応として留保)。
+
+## 9. 実装時に更新が必要な既存ドキュメント・コメント
+
+このIssueは設計のみのスコープだが、実装Issueで以下も合わせて更新する必要がある(自動デプロイ導入後もこれらが「手動でexportしてデプロイする」という古い手順のままだと、どちらが正になるドキュメントに混乱を招くため、実装Issueの作業内容にも引き継ぐ):
+
+- [README.md](../README.md)「デプロイする」: 現在は運用者が手動exportして`cdk deploy`する手順のみが書かれている。`pdf-archive-stack`の通常の更新は`develop`へのマージで自動デプロイされる旨に更新し、手動`cdk deploy`は「初回の`pdf-archive-cicd-stack`作成」「`pdf-archive-certificate-stack`/`pdf-archive-cicd-stack`自体の変更時」「`workflow_dispatch`が使えない場合の緊急時」に限定する説明に改める
+- [README.md](../README.md)「サイトへのアクセス」: 「認証情報はデプロイ時に指定した...(「デプロイする」参照)」の一文が、Secrets移行後も引き続き正しい説明になるよう見直す(参照先の「デプロイする」自体が変わるため)
+- [cdk/bin/pdf-archive.ts](../cdk/bin/pdf-archive.ts)のコメント`// Never committed: set these in the shell before \`cdk deploy\` (see README).`: GitHub Actions経由のデプロイでは人間がシェルでexportするのではなくSecretsから注入される点が伝わるよう更新する
 
 ## 参照
 
