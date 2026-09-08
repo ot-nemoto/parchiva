@@ -43,7 +43,7 @@
 
 ### IaC化
 
-このプロジェクトは全てCDKで管理する方針のため、OIDCプロバイダ・IAMロールも新規スタック`cdk/lib/cicd-stack.ts`(仮)として定義する。他のスタック同様、初回のみ運用者が手元で`cdk deploy pdf-archive-cicd-stack`を手動実行して作成する(この初回だけは「デプロイを自動化するためのデプロイ」なので手動が必須。以後の`pdf-archive-stack`の更新はGitHub Actions経由になる)。
+このプロジェクトは全てCDKで管理する方針のため、OIDCプロバイダ・IAMロールも新規スタック`cdk/lib/cicd-stack.ts`として定義する。スタック名は`pdf-archive-cicd-stack`とする(既存の`pdf-archive-stack`/`pdf-archive-certificate-stack`と同じ命名規則。OIDCプロバイダ+IAMロールに加えて将来的にActionsまわりのリソースが増える可能性を考え、「GitHub OIDC」のような狭い名前ではなく「CI/CD」を表す汎用的な名前にした)。他のスタック同様、初回のみ運用者が手元で`cdk deploy pdf-archive-cicd-stack`を手動実行して作成する(この初回だけは「デプロイを自動化するためのデプロイ」なので手動が必須。以後の`pdf-archive-stack`の更新はGitHub Actions経由になる)。
 
 - `OpenIdConnectProvider`(`aws-cdk-lib/aws-iam`)でプロバイダを作成(1つのAWSアカウントに1つで足りる。将来他リポジトリでも使えるが、信頼ポリシーはこのロールではリポジトリ・ブランチで絞る)
 - `Role`に上記の信頼ポリシー・ポリシーを設定
@@ -104,7 +104,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
       - run: npm ci
       - run: npm run check
       - run: npm test
@@ -117,7 +117,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
       - run: npm ci
       - uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -129,12 +129,16 @@ jobs:
           BASIC_AUTH_PASSWORD: ${{ secrets.BASIC_AUTH_PASSWORD }}
 ```
 
-## 8. 未確定事項
+## 8. 確定事項(旧: 未確定事項)
 
-- 新規スタック名(`pdf-archive-cicd-stack`という名前で確定してよいか)
-- Node.jsのバージョン指定(現在ローカルの実行環境に合わせるか、`package.json`の`engines`指定を新設するか)
+| 項目 | 確定値 | 根拠 |
+|---|---|---|
+| 新規スタック名 | `pdf-archive-cicd-stack` | セクション2「IaC化」参照 |
+| Node.jsバージョン | 24系(`actions/setup-node`に`node-version: 24`) | 実AWS環境で確認したところ、現在デプロイ済みの3つのLambda(`issue-upload-url`/`update-manifest`/`cleanup-pending`)は全て`nodejs24.x`ランタイムで稼働中(`aws lambda get-function-configuration`で確認)。ローカル開発環境も`node --version`で`v24.19.0`と一致しており、CIだけ異なるバージョンにする理由が無い |
 
 `npm ci`は現行の`package-lock.json`と整合していることを確認済み(`npm ci --dry-run`でエラー無し)。
+
+`package.json`に`engines`フィールドは現時点で無い(`.nvmrc`も無し)。CIワークフロー側で`node-version: 24`を明示すれば足りるため、このIssueのスコープでは`engines`フィールドの新設は行わない(バージョンのズレを機械的に防ぎたくなった場合の将来対応として留保)。
 
 ## 参照
 
