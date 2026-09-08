@@ -35,7 +35,10 @@
 - 新規IAMロール名(案): `pdf-archive-github-actions-deploy`
 - 信頼ポリシー: Principalを新規作成するOIDCプロバイダに限定し、`Condition`で以下をチェック
   - `token.actions.githubusercontent.com:aud` = `sts.amazonaws.com`
-  - `token.actions.githubusercontent.com:sub` = `repo:ot-nemoto/xxxapp:ref:refs/heads/develop`(`develop`ブランチからのpush・`workflow_dispatch`のみに限定。他ブランチ・PRからは`AssumeRoleWithWebIdentity`自体が拒否される)
+  - `token.actions.githubusercontent.com:sub` = `repo:ot-nemoto@41175383/xxxapp@1358757701:ref:refs/heads/develop`(`develop`ブランチからのpush・`workflow_dispatch`のみに限定。他ブランチ・PRからは`AssumeRoleWithWebIdentity`自体が拒否される)
+
+  > [!IMPORTANT]
+  > このリポジトリ/アカウントでは、`sub`クレームに単純な`repo:ot-nemoto/xxxapp:...`ではなく、不変のowner/repo数値ID(`@`付き)が含まれる形式で発行される(リポジトリの改名・移管による信頼関係の乗っ取りを防ぐハードニングと見られる)。実装Issue([#32](https://github.com/ot-nemoto/xxxapp/issues/32))の実デプロイで最初にこの形式不一致により`AssumeRoleWithWebIdentity`が`AccessDenied`になり、CloudTrailの実際の失敗イベント(`userIdentity.userName`)を見て発覚した。`gh api repos/ot-nemoto/xxxapp --jq '{owner_id: .owner.id, repo_id: .id}'`でID(`41175383`/`1358757701`)を確認できる。修正後は仮説止まりではなく、`gh workflow run ci.yml --ref develop`で実際に`AssumeRoleWithWebIdentity`が成功し`cdk deploy pdf-archive-stack`が完走すること(`pdf-archive-stack`の`LastUpdatedTime`が実行時刻と一致)まで実環境で確認済み([#34](https://github.com/ot-nemoto/xxxapp/pull/34))。
 - アタッチするポリシー: `sts:AssumeRole`を以下のARNに対してのみ許可(`ap-northeast-1`・`us-east-1`の両リージョン分)
   - `arn:aws:iam::{account}:role/cdk-hnb659fds-deploy-role-{account}-*`
   - `arn:aws:iam::{account}:role/cdk-hnb659fds-file-publishing-role-{account}-*`

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { App } from "aws-cdk-lib";
 import { Match, Template } from "aws-cdk-lib/assertions";
-import { CicdStack } from "../lib/cicd-stack";
+import { CicdStack, GITHUB_REF, GITHUB_REPO } from "../lib/cicd-stack";
 
 function synthTemplate(): Template {
   const app = new App();
@@ -69,8 +69,7 @@ test("the deploy role's trust policy is scoped to this repo's develop branch onl
                 "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
               },
               StringLike: {
-                "token.actions.githubusercontent.com:sub":
-                  "repo:ot-nemoto/xxxapp:ref:refs/heads/develop",
+                "token.actions.githubusercontent.com:sub": `repo:${GITHUB_REPO}:ref:${GITHUB_REF}`,
               },
             },
           }),
