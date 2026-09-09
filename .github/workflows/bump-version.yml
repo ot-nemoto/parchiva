@@ -15,6 +15,9 @@ jobs:
       (github.event.label.name == 'bump:patch' || github.event.label.name == 'bump:minor')
       && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    concurrency:
+      group: bump-version-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -36,16 +39,10 @@ jobs:
           VERSION=$(node -p "require('./package.json').version")
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Update README version badge
-        if: github.event.repository.private
-        run: |
-          VERSION=${{ steps.bump.outputs.version }}
-          sed -i "s|badge/version-.*-blue|badge/version-${VERSION}-blue|" README.md
-
       - name: Commit and push
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add package.json package-lock.json README.md
+          git add package.json package-lock.json
           git commit -m "chore: bump version to ${{ steps.bump.outputs.version }} [skip ci]"
           git push

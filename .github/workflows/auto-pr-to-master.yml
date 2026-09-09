@@ -69,7 +69,7 @@ jobs:
             ISSUE_TITLE=$(echo "$ISSUE_DATA" | jq -r '.title')
             ISSUE_LABELS=$(echo "$ISSUE_DATA" | jq -r '.labels[].name')
 
-            ISSUES_SECTION="${ISSUES_SECTION}- #${NUM} ${ISSUE_TITLE}\n"
+            ISSUES_SECTION="${ISSUES_SECTION}- #${NUM} ${ISSUE_TITLE}"$'\n'
 
             # enhancement ラベルがあれば bump:minor に昇格
             if echo "$ISSUE_LABELS" | grep -q "^enhancement$"; then
@@ -91,7 +91,7 @@ jobs:
             if [ -n "$ISSUES_SECTION" ]; then
               echo "## 含まれる Issue"
               echo ""
-              printf "%b" "$ISSUES_SECTION"
+              printf '%s' "$ISSUES_SECTION"
             else
               echo "## 含まれる変更"
               echo ""
@@ -136,11 +136,18 @@ jobs:
             gh api "repos/$REPO/pulls/$EXISTING_PR" \
               --method PATCH \
               --field body="$PR_BODY"
-            # ラベルを REST API で差し替え
-            gh api "repos/$REPO/issues/$EXISTING_PR/labels/bump%3Aminor" --method DELETE 2>/dev/null || true
-            gh api "repos/$REPO/issues/$EXISTING_PR/labels/bump%3Apatch" --method DELETE 2>/dev/null || true
-            gh api "repos/$REPO/issues/$EXISTING_PR/labels" \
-              --method POST \
-              --field "labels[]=$LABEL"
-            echo "✅ PR #${EXISTING_PR} を更新しました（ラベル: $LABEL）"
+            # ラベルが実際に変わる場合のみ差し替える。既に同じラベルが付いている状態で
+            # delete→addすると（値が変わらなくても）labeledイベントが発火し、
+            # bump-version.ymlが不要に再実行されてバージョンが多重にバンプされる。
+            CURRENT_LABEL=$(gh api "repos/$REPO/issues/$EXISTING_PR/labels" --jq '.[] | select(.name == "bump:minor" or .name == "bump:patch") | .name' | head -1)
+            if [ "$CURRENT_LABEL" != "$LABEL" ]; then
+              gh api "repos/$REPO/issues/$EXISTING_PR/labels/bump%3Aminor" --method DELETE 2>/dev/null || true
+              gh api "repos/$REPO/issues/$EXISTING_PR/labels/bump%3Apatch" --method DELETE 2>/dev/null || true
+              gh api "repos/$REPO/issues/$EXISTING_PR/labels" \
+                --method POST \
+                --field "labels[]=$LABEL"
+              echo "✅ PR #${EXISTING_PR} を更新しました（ラベル: $LABEL）"
+            else
+              echo "✅ PR #${EXISTING_PR} を更新しました（ラベル変更なし: $LABEL）"
+            fi
           fi
