@@ -1,0 +1,286 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  CfnOutput,
+  Duration,
+  RemovalPolicy,
+  Stack,
+  type StackProps,
+} from "aws-cdk-lib";
+import type { ICertificate } from "aws-cdk-lib/aws-certificatemanager";
+import {
+  type BehaviorOptions,
+  CachePolicy,
+  Function as CloudFrontFunction,
+  Distribution,
+  FunctionCode,
+  FunctionEventType,
+  FunctionRuntime,
+  ViewerProtocolPolicy,
+} from "aws-cdk-lib/aws-cloudfront";
+import { S3BucketOrigin } from "aws-cdk-lib/aws-cloudfront-origins";
+import { FunctionUrlAuthType } from "aws-cdk-lib/aws-lambda";
+import { SqsDestination } from "aws-cdk-lib/aws-lambda-destinations";
+import { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
+import {
+  BlockPublicAccess,
+  Bucket,
+  BucketEncryption,
+  EventType,
+} from "aws-cdk-lib/aws-s3";
+import { BucketDeployment, Source } from "aws-cdk-lib/aws-s3-deployment";
+import { LambdaDestination } from "aws-cdk-lib/aws-s3-notifications";
+import { Queue } from "aws-cdk-lib/aws-sqs";
+import {
+  AwsCustomResource,
+  AwsCustomResourcePolicy,
+  PhysicalResourceId,
+} from "aws-cdk-lib/custom-resources";
+import type { Construct } from "constructs";
+import {
+  MANIFEST_KEY,
+  NAMING_PREFIX,
+  OBJECTS_PREFIX,
+  SUBDOMAIN,
+} from "./config";
+
+const INITIAL_MANIFEST = JSON.stringify({ version: 1, items: [] });
+
+export interface PdfArchiveStackProps extends StackProps {
+  /** Must be an ACM certificate in us-east-1 (CloudFront's hard requirement). */
+  certificate: ICertificate;
+  /** Credentials for the site-wide Basic Auth CloudFront Function. */
+  basicAuthUsername: string;
+  basicAuthPassword: string;
+}
+
+export class PdfArchiveStack extends Stack {
+  constructor(scope: Construct, id: string, props: PdfArchiveStackProps) {
+    super(scope, id, props);
+
+    const dataBucket = new Bucket(this, "DataBucket", {
+      bucketName: `${NAMING_PREFIX}-data-${this.account}-${this.region}`,
+      encryption: BucketEncryption.S3_MANAGED,
+      blockPublicAccess: BlockPublicAccess.BLOCK_ALL,
+      enforceSSL: true,
+      // Holds original PDFs; never let a stack update/destroy delete real data.
+      removalPolicy: RemovalPolicy.RETAIN,
+    });
+
+    const webBucket = new Bucket(this, "WebBucket", {
+      bucketName: `${NAMING_PREFIX}-web-${this.account}-${this.region}`,
+      blockPublicAccess: BlockPublicAccess.BLOCK_ALL,
+      enforceSSL: true,
+      // Static site assets are regenerated on every deploy (#9), safe to discard.
+      removalPolicy: RemovalPolicy.DESTROY,
+      autoDeleteObjects: true,
+    });
+
+    // Seeds manifest.json once on stack creation only (onUpdate is intentionally
+    // omitted so later `cdk deploy` runs never touch/overwrite live manifest data).
+    // IfNoneMatch guards against clobbering it if the object already exists.
+    new AwsCustomResource(this, "SeedManifest", {
+      onCreate: {
+        service: "S3",
+        action: "putObject",
+        parameters: {
+          Bucket: dataBucket.bucketName,
+          Key: MANIFEST_KEY,
+          Body: INITIAL_MANIFEST,
+          ContentType: "application/json",
+          IfNoneMatch: "*",
+        },
+        physicalResourceId: PhysicalResourceId.of("manifest-json-seed"),
+        ignoreErrorCodesMatching: "PreconditionFailed",
+      },
+      policy: AwsCustomResourcePolicy.fromSdkCalls({
+        resources: [dataBucket.arnForObjects(MANIFEST_KEY)],
+      }),
+    });
+
+    const issueUploadUrlFn = new NodejsFunction(
+      this,
+      "IssueUploadUrlFunction",
+      {
+        functionName: `${NAMING_PREFIX}-issue-upload-url`,
+        entry: join(__dirname, "../../lambda/issue-upload-url/index.ts"),
+        handler: "handler",
+        timeout: Duration.seconds(10),
+        memorySize: 256,
+        environment: {
+          DATA_BUCKET_NAME: dataBucket.bucketName,
+        },
+      },
+    );
+    // grantRead+grantPut (not grantReadWrite) so this function can't delete manifest.json.
+    dataBucket.grantRead(issueUploadUrlFn, MANIFEST_KEY);
+    dataBucket.grantPut(issueUploadUrlFn, MANIFEST_KEY);
+    dataBucket.grantPut(issueUploadUrlFn, `${OBJECTS_PREFIX}*`);
+
+    // AWS_IAM auth: only SigV4-signed requests (AWS CLI/SDK) can call this; no public UI.
+    issueUploadUrlFn.addFunctionUrl({
+      authType: FunctionUrlAuthType.AWS_IAM,
+    });
+
+    const updateManifestDlq = new Queue(this, "UpdateManifestDlq", {
+      enforceSSL: true,
+    });
+
+    const updateManifestFn = new NodejsFunction(
+      this,
+      "UpdateManifestFunction",
+      {
+        functionName: `${NAMING_PREFIX}-update-manifest`,
+        entry: join(__dirname, "../../lambda/update-manifest/index.ts"),
+        handler: "handler",
+        timeout: Duration.seconds(10),
+        memorySize: 256,
+        environment: {
+          DATA_BUCKET_NAME: dataBucket.bucketName,
+        },
+        // S3 notifications invoke Lambda asynchronously; route failures (after
+        // Lambda's built-in retries) to a DLQ instead of silently dropping them.
+        onFailure: new SqsDestination(updateManifestDlq),
+      },
+    );
+    dataBucket.grantRead(updateManifestFn, `${OBJECTS_PREFIX}*`); // HeadObject
+    dataBucket.grantRead(updateManifestFn, MANIFEST_KEY);
+    dataBucket.grantPut(updateManifestFn, MANIFEST_KEY);
+
+    dataBucket.addEventNotification(
+      EventType.OBJECT_CREATED_PUT,
+      new LambdaDestination(updateManifestFn),
+      { prefix: OBJECTS_PREFIX, suffix: ".pdf" },
+    );
+
+    // Manual maintenance only (`aws lambda invoke`) - no schedule/trigger.
+    // update-manifest's S3 event is the real confirmation path; this just
+    // backstops rare misses, and stale pending entries are otherwise
+    // harmless (see docs/pdf-distribution-design.md section 5).
+    const cleanupPendingFn = new NodejsFunction(
+      this,
+      "CleanupPendingFunction",
+      {
+        functionName: `${NAMING_PREFIX}-cleanup-pending`,
+        entry: join(__dirname, "../../lambda/cleanup-pending/index.ts"),
+        handler: "handler",
+        timeout: Duration.seconds(30),
+        memorySize: 256,
+        environment: {
+          DATA_BUCKET_NAME: dataBucket.bucketName,
+        },
+      },
+    );
+    dataBucket.grantRead(cleanupPendingFn, `${OBJECTS_PREFIX}*`); // HeadObject
+    dataBucket.grantRead(cleanupPendingFn, MANIFEST_KEY);
+    dataBucket.grantPut(cleanupPendingFn, MANIFEST_KEY);
+
+    const webOrigin = S3BucketOrigin.withOriginAccessControl(webBucket);
+    const dataOrigin = S3BucketOrigin.withOriginAccessControl(dataBucket);
+
+    const webCachePolicy = new CachePolicy(this, "WebCachePolicy", {
+      cachePolicyName: `${NAMING_PREFIX}-web`,
+      comment: "Short TTL for the static site so redeploys show up quickly.",
+      defaultTtl: Duration.minutes(5),
+      minTtl: Duration.seconds(0),
+      maxTtl: Duration.hours(1),
+    });
+
+    const objectsCachePolicy = new CachePolicy(this, "ObjectsCachePolicy", {
+      cachePolicyName: `${NAMING_PREFIX}-objects`,
+      // PDFs live at random, content-addressed keys and are never overwritten
+      // (see docs/pdf-distribution-design.md section 2), so cache them for as
+      // long as CloudFront allows.
+      comment: "Long TTL: objects/*.pdf keys are immutable.",
+      defaultTtl: Duration.days(365),
+      minTtl: Duration.days(365),
+      maxTtl: Duration.days(365),
+    });
+
+    // Site-wide Basic Auth: covers the web listing *and* objects/*, since
+    // object keys are otherwise only protected by being hard to guess (see
+    // docs/pdf-distribution-design.md section 1). Runs on viewer-request, so
+    // it's checked on every request, including ones that would otherwise be
+    // served straight from the CloudFront cache.
+    //
+    // basic-auth-function.js is loaded as source (not compiled) because
+    // cdk.json always runs this app via ts-node against cdk/bin - if that
+    // ever changes to run compiled output instead, this readFileSync path
+    // would need to move too.
+    const basicAuthValue = Buffer.from(
+      `${props.basicAuthUsername}:${props.basicAuthPassword}`,
+    ).toString("base64");
+    const basicAuthFunctionCode = readFileSync(
+      join(__dirname, "basic-auth-function.js"),
+      "utf-8",
+    )
+      .split("__BASIC_AUTH_VALUE__")
+      .join(basicAuthValue);
+    const basicAuthFunction = new CloudFrontFunction(
+      this,
+      "BasicAuthFunction",
+      {
+        functionName: `${NAMING_PREFIX}-basic-auth`,
+        code: FunctionCode.fromInline(basicAuthFunctionCode),
+        runtime: FunctionRuntime.JS_2_0,
+      },
+    );
+
+    // Every cache behavior must be built through this helper rather than
+    // attaching functionAssociations by hand, so Basic Auth can't be
+    // forgotten on some future 4th behavior.
+    const withBasicAuth = (behavior: BehaviorOptions): BehaviorOptions => ({
+      ...behavior,
+      functionAssociations: [
+        {
+          function: basicAuthFunction,
+          eventType: FunctionEventType.VIEWER_REQUEST,
+        },
+      ],
+    });
+
+    const distribution = new Distribution(this, "Distribution", {
+      comment: `${NAMING_PREFIX} (${SUBDOMAIN})`,
+      domainNames: [SUBDOMAIN],
+      certificate: props.certificate,
+      // Without this, requests to the bare domain (empty S3 key) 403 instead
+      // of serving the static site's listing page.
+      defaultRootObject: "index.html",
+      defaultBehavior: withBasicAuth({
+        origin: webOrigin,
+        viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+        cachePolicy: webCachePolicy,
+      }),
+      additionalBehaviors: {
+        [`${OBJECTS_PREFIX}*`]: withBasicAuth({
+          origin: dataOrigin,
+          viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+          cachePolicy: objectsCachePolicy,
+        }),
+        [MANIFEST_KEY]: withBasicAuth({
+          origin: dataOrigin,
+          viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+          // Managed policy with TTLs forced to 0, so manifest.json updates
+          // (new uploads, pending->confirmed) show up immediately.
+          cachePolicy: CachePolicy.CACHING_DISABLED,
+        }),
+      },
+    });
+
+    new CfnOutput(this, "DistributionDomainName", {
+      value: distribution.distributionDomainName,
+      description: `Register this as a CNAME for ${SUBDOMAIN} in Cloudflare (see issue #2)`,
+    });
+
+    new BucketDeployment(this, "WebDeployment", {
+      sources: [Source.asset(join(__dirname, "../../web"))],
+      destinationBucket: webBucket,
+      // The web cache policy's TTL is short (5min) but invalidating on every
+      // deploy means an operator sees their own changes immediately. Scoped
+      // to just the deployed web/ paths (not "/*") so this never touches
+      // objects/*, which is deliberately cached for 365 days as immutable.
+      distribution,
+      distributionPaths: ["/", "/index.html", "/app.js", "/style.css"],
+    });
+  }
+}
