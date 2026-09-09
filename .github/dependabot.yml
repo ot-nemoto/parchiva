@@ -17,6 +17,13 @@ updates:
         dependency-type: production
       development-dependencies:
         dependency-type: development
+    ignore:
+      # ts-node (10.9.2, last release predates TS 7) crashes under TypeScript
+      # 7's changed internal API - confirmed via a real CI failure (#43):
+      # `TypeError: Cannot read properties of undefined (reading 'fileExists')`
+      # in ts-node/dist/configuration.js. Revisit once ts-node supports it.
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: devcontainers
     directory: /
