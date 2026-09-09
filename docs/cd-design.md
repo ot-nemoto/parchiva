@@ -105,12 +105,18 @@ on:
 permissions:
   contents: read
 
-# develop へのpush・workflow_dispatchが短時間に重なっても、同じCloudFormation
-# スタックへの cdk deploy が並行実行されないようにする(2重実行はCloudFormation
-# 側で UPDATE_IN_PROGRESS エラーになり、CI枠の浪費や中途半端な状態を招く)。
+# PRトリガーはPR番号ごとに専用グループにする(他PRと衝突しない。
+# cancel-in-progressで同一PRへの後続pushが古い実行をキャンセルする)。
+# develop へのpush・workflow_dispatchは固定の1グループを共有し、トリガー時点
+# で予約する(push順を保つため。deployジョブ単体にconcurrencyを付けると、各
+# runのtestジョブの所要時間次第でデプロイ順が入れ替わり、後発pushの方が先に
+# デプロイされた後で先発pushが古いコードで上書きしてしまうリスクがある)。
+# cancel-in-progress: falseでキャンセルではなくキューイングする
+# (CloudFormationは2重の cdk deploy を UPDATE_IN_PROGRESS エラーで拒否する
+# だけでキューイングはしてくれないため)。
 concurrency:
-  group: cdk-deploy-pdf-archive-stack
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || 'cdk-deploy-pdf-archive-stack' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
