@@ -56,5 +56,9 @@ decoded=$(echo "$b64_value" | base64 -d)
 user="${decoded%%:*}"
 password="${decoded#*:}"
 
-echo "export BASIC_AUTH_USER=\"$user\""
-echo "export BASIC_AUTH_PASSWORD=\"$password\""
+# %q shell-escapes the value so this is safe to eval even if the credential
+# contains quotes, `$`, backticks, etc. (unescaped interpolation here would
+# let such a credential break out of the quotes and inject shell commands
+# into whatever runs `eval "$(./get-basic-auth.sh)"`).
+printf 'export BASIC_AUTH_USER=%q\n' "$user"
+printf 'export BASIC_AUTH_PASSWORD=%q\n' "$password"

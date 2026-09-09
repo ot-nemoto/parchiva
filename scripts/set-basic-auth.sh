@@ -45,6 +45,12 @@ if [ -z "$new_user" ] || [ -z "$new_password" ]; then
   usage >&2
   fail "ユーザー名・パスワードは空にできません" 1
 fi
+case "$new_user" in
+  *:*)
+    usage >&2
+    fail "ユーザー名に':'を含めることはできません(Basic認証のuser:pass形式では最初の':'までがユーザー名として解釈されるため)" 1
+    ;;
+esac
 
 echo "GitHub Secretsを更新しています..."
 if ! gh secret set BASIC_AUTH_USER --repo "$REPO" --body "$new_user"; then
@@ -54,7 +60,10 @@ if ! gh secret set BASIC_AUTH_PASSWORD --repo "$REPO" --body "$new_password"; th
   fail "BASIC_AUTH_PASSWORD の設定に失敗しました" 2
 fi
 
-before_run_id=$(gh run list --repo "$REPO" --workflow "$WORKFLOW" --branch develop --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+# --event workflow_dispatch excludes runs from a concurrent push to develop -
+# without it, a push landing around the same time could be mistaken for the
+# run this script triggers, and its unrelated outcome reported instead.
+before_run_id=$(gh run list --repo "$REPO" --workflow "$WORKFLOW" --branch develop --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId // empty')
 
 echo "再デプロイをトリガーしています..."
 if ! gh workflow run "$WORKFLOW" --repo "$REPO" --ref develop; then
@@ -64,7 +73,7 @@ fi
 echo "新しい実行を確認しています..."
 run_id=""
 for _ in $(seq 1 10); do
-  candidate=$(gh run list --repo "$REPO" --workflow "$WORKFLOW" --branch develop --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+  candidate=$(gh run list --repo "$REPO" --workflow "$WORKFLOW" --branch develop --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId // empty')
   if [ -n "$candidate" ] && [ "$candidate" != "$before_run_id" ]; then
     run_id="$candidate"
     break
