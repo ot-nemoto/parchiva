@@ -30,7 +30,13 @@ npx cdk deploy <スタック名>
 
 環境変数が未設定の場合、`cdk synth`/`cdk deploy`はエラーで停止する。
 
-Basic認証の資格情報を変更したい場合は、GitHub Secrets(`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`)を更新してから、GitHub Actionsの`workflow_dispatch`で`pdf-archive-stack`を再デプロイする(`gh workflow run ci.yml --ref develop`、またはGitHub UIの「Run workflow」)。
+Basic認証の資格情報を変更したい場合は`scripts/set-basic-auth.sh`で更新+再デプロイまで1コマンドで実行できる(GitHub Secretsの更新→`workflow_dispatch`トリガー→完了まで待機、を行う)。
+
+```sh
+./scripts/set-basic-auth.sh "新しいユーザー名" "新しいパスワード"
+```
+
+再デプロイが完了すると古い資格情報は即座に無効になる(ブラウザで再度ログインが必要)。手動でやりたい場合は以下と同じ内容。
 
 ```sh
 gh secret set BASIC_AUTH_USER --body "新しいユーザー名"
@@ -247,7 +253,19 @@ aws cloudwatch get-metric-statistics \
 
 ### Basic認証の資格情報を確認する
 
-`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`をexportしたシェルを閉じてしまった場合など、資格情報を忘れたときは、デプロイ済みのCloudFront Function本体からbase64値を取り出して復元できる(平文でどこにも保存されていないため、この方法以外で確認する手段は無い)。
+`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`をexportしたシェルを閉じてしまった場合など、資格情報を忘れたときは`scripts/get-basic-auth.sh`で取得できる(平文でどこにも保存されていないため、デプロイ済みのCloudFront Function本体から復元するこの方法以外に確認する手段は無い)。
+
+```sh
+./scripts/get-basic-auth.sh
+```
+
+`export BASIC_AUTH_USER="..."`/`export BASIC_AUTH_PASSWORD="..."`の形式で標準出力に出る。シェルにそのまま反映したい場合:
+
+```sh
+eval "$(./scripts/get-basic-auth.sh)"
+```
+
+手動でやりたい場合は以下と同じ内容。
 
 ```sh
 aws cloudfront get-function --name pdf-archive-basic-auth --stage LIVE /tmp/basic-auth-function.js > /dev/null
