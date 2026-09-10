@@ -12,19 +12,27 @@ on:
 permissions:
   contents: read
 
-# Prevent two cdk deploy runs against the same stack from overlapping (e.g. a
-# push racing a workflow_dispatch); CloudFormation would reject the second
-# with an UPDATE_IN_PROGRESS error rather than queueing it.
+# PR-triggered runs get their own group per PR number (never collide with
+# other PRs; cancel-in-progress so a rapid follow-up push cancels the stale
+# run instead of both running to completion). develop-push/workflow_dispatch
+# runs share one fixed group, reserved at trigger time so ordering follows
+# push order - not each run's own test-job duration, which job-scoped
+# concurrency on `deploy` alone would allow to reorder (a newer push's test
+# finishing first would let it acquire the deploy slot ahead of an older,
+# slower-tested push, deploying stale code after fresher code). Queues
+# (cancel-in-progress: false) rather than cancels, since CloudFormation
+# rejects a second concurrent `cdk deploy` with UPDATE_IN_PROGRESS instead of
+# queueing it itself.
 concurrency:
-  group: cdk-deploy-pdf-archive-stack
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || 'cdk-deploy-pdf-archive-stack' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -40,13 +48,13 @@ jobs:
       id-token: write # OIDC - deploy job only, never given to test/PR runs
       contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
       - run: npm ci
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           # Must match PRIMARY_REGION in cdk/lib/config.ts - kept in sync by
