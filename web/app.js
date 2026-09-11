@@ -5,6 +5,11 @@ const ATTRIBUTE_LABELS = {
   publishedDate: "公開日",
 };
 
+// pdf-viewer's ?pdf= loader fetches this URL directly from the browser, not
+// from this page's origin, so it needs to be absolute (see
+// https://github.com/ot-nemoto/pdf-viewer/pull/76).
+const PDF_VIEWER_BASE_URL = "https://ot-nemoto.github.io/pdf-viewer/";
+
 async function main() {
   const list = document.getElementById("list");
   const status = document.getElementById("status");
@@ -64,6 +69,9 @@ function renderItem(item) {
     li.appendChild(attributesList);
   }
 
+  const actions = document.createElement("div");
+  actions.className = "item-actions";
+
   const link = document.createElement("a");
   link.className = "item-download";
   link.href = `/${item.key}`;
@@ -71,9 +79,28 @@ function renderItem(item) {
   // Without a filename, browsers save using the URL's random S3 key instead
   // of something the visitor can recognize later.
   link.setAttribute("download", toDownloadFilename(item.title));
-  li.appendChild(link);
+  actions.appendChild(link);
+
+  const viewerLink = document.createElement("a");
+  viewerLink.className = "item-open-viewer";
+  viewerLink.href = buildPdfViewerUrl(item.key);
+  viewerLink.target = "_blank";
+  viewerLink.rel = "noopener noreferrer";
+  viewerLink.textContent = "別画面で開く";
+  actions.appendChild(viewerLink);
+
+  li.appendChild(actions);
 
   return li;
+}
+
+function buildPdfViewerUrl(key) {
+  // `key` (e.g. "objects/abc....pdf") is relative to this page's own origin;
+  // pdf-viewer runs on a different origin and needs the full URL to fetch it.
+  const absolutePdfUrl = new URL(`/${key}`, location.origin).href;
+  const viewerUrl = new URL(PDF_VIEWER_BASE_URL);
+  viewerUrl.searchParams.set("pdf", absolutePdfUrl);
+  return viewerUrl.href;
 }
 
 function toDownloadFilename(title) {
