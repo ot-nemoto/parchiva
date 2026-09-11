@@ -220,12 +220,14 @@ export class PdfArchiveStack extends Stack {
           accessControlAllowHeaders: ["*"],
           accessControlAllowMethods: ["GET", "HEAD"],
           accessControlAllowOrigins: ["*"],
-          // None of these are in the CORS safelisted-response-header set, so
-          // without listing them here a cross-origin viewer's JS can't read
-          // them from the response even though the browser received them -
-          // breaking Range-based partial loading (needs Accept-Ranges /
-          // Content-Range / Content-Length to know what it got and the total
-          // size) and any ETag-based caching/change-detection logic.
+          // Accept-Ranges/Content-Range/ETag aren't in the CORS safelisted-
+          // response-header set, so without listing them a cross-origin
+          // viewer's JS can't read them even though the browser received
+          // them - breaking Range-based partial loading (needs Accept-Ranges
+          // / Content-Range to know what it got and the total size) and any
+          // ETag-based caching/change-detection logic. Content-Length *is*
+          // already safelisted (unlike the other three here) and doesn't
+          // strictly need listing, but is included for clarity.
           accessControlExposeHeaders: [
             "Accept-Ranges",
             "Content-Range",
