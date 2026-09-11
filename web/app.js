@@ -151,10 +151,17 @@ function appendAttributeRow(dl, label, value) {
 }
 
 function formatDate(isoString) {
-  // createdAt is always a clean new Date().toISOString() from the system, so
-  // the first 10 characters are always "YYYY-MM-DD" - matching the plain
-  // date format publishedDate is entered in, and avoiding a timezone-shifted
-  // calendar date near midnight that toLocaleDateString() could introduce.
+  // manifest.json is hand-editable (see README "登録済みのタイトル・属性を
+  // 修正したい"), so createdAt isn't guaranteed well-formed here the way it
+  // is right after issue-upload-url writes it - same reasoning as
+  // parsedTimeOrOldest above and cleanup-pending's staleness check.
+  if (Number.isNaN(Date.parse(isoString))) {
+    return "不明";
+  }
+  // A valid ISO 8601 string's first 10 characters are always "YYYY-MM-DD" -
+  // matching the plain date format publishedDate is entered in, and avoiding
+  // a timezone-shifted calendar date near midnight that
+  // toLocaleDateString() could introduce.
   return isoString.slice(0, 10);
 }
 
