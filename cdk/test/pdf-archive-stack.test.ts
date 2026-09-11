@@ -443,6 +443,17 @@ test("objects/* returns a permissive CORS response header policy allowing cross-
           AccessControlAllowCredentials: false,
           AccessControlAllowOrigins: { Items: ["*"] },
           AccessControlAllowMethods: { Items: Match.arrayWith(["GET"]) },
+          // None of these are in the CORS safelisted-response-header set, so
+          // a cross-origin viewer's JS can't read them without this - which
+          // Range-based partial loading (PDF viewers) depends on.
+          AccessControlExposeHeaders: {
+            Items: Match.arrayWith([
+              "Accept-Ranges",
+              "Content-Range",
+              "Content-Length",
+              "ETag",
+            ]),
+          },
           OriginOverride: true,
         }),
       }),
