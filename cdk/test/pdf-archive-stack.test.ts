@@ -342,6 +342,19 @@ test("the Basic Auth CloudFront Function embeds the given credentials, not the p
   );
 });
 
+function hasBasicAuthAssociation(behavior: {
+  FunctionAssociations?: Array<{
+    EventType: string;
+    FunctionARN: { "Fn::GetAtt": string[] };
+  }>;
+}): boolean {
+  return (behavior.FunctionAssociations ?? []).some(
+    (association) =>
+      association.EventType === "viewer-request" &&
+      /^BasicAuthFunction/.test(association.FunctionARN["Fn::GetAtt"][0]),
+  );
+}
+
 test("Basic Auth is associated with the default (web) and manifest.json behaviors, but not objects/*", () => {
   const template = synthTemplate();
 
@@ -350,30 +363,51 @@ test("Basic Auth is associated with the default (web) and manifest.json behavior
   );
   const config = distribution.Properties.DistributionConfig;
 
-  assert.deepEqual(
-    config.DefaultCacheBehavior.FunctionAssociations.map(
-      (association: { EventType: string }) => association.EventType,
-    ),
-    ["viewer-request"],
-  );
+  assert.ok(hasBasicAuthAssociation(config.DefaultCacheBehavior));
 
   const manifestBehavior = config.CacheBehaviors.find(
     (b: { PathPattern: string }) => b.PathPattern === "manifest.json",
   );
-  assert.deepEqual(
-    manifestBehavior.FunctionAssociations.map(
-      (association: { EventType: string }) => association.EventType,
-    ),
-    ["viewer-request"],
-  );
+  assert.ok(hasBasicAuthAssociation(manifestBehavior));
 
   const objectsBehavior = config.CacheBehaviors.find(
     (b: { PathPattern: string }) => b.PathPattern === "objects/*",
   );
-  assert.equal(
-    objectsBehavior.FunctionAssociations,
-    undefined,
+  assert.ok(
+    !hasBasicAuthAssociation(objectsBehavior),
     "objects/* must not have Basic Auth - it's protected only by the unguessable random id",
+  );
+});
+
+test("objects/* allows OPTIONS and answers preflight itself, so a non-simple cross-origin fetch() isn't rejected before the CORS policy can apply", () => {
+  const template = synthTemplate();
+
+  const [distribution] = Object.values(
+    template.findResources("AWS::CloudFront::Distribution"),
+  );
+  const config = distribution.Properties.DistributionConfig;
+  const objectsBehavior = config.CacheBehaviors.find(
+    (b: { PathPattern: string }) => b.PathPattern === "objects/*",
+  );
+
+  assert.deepEqual(
+    [...objectsBehavior.AllowedMethods].sort(),
+    ["GET", "HEAD", "OPTIONS"].sort(),
+  );
+
+  const associations = objectsBehavior.FunctionAssociations ?? [];
+  assert.equal(associations.length, 1);
+  assert.equal(associations[0].EventType, "viewer-request");
+  assert.match(
+    associations[0].FunctionARN["Fn::GetAtt"][0],
+    /^ObjectsCorsPreflightFunction/,
+  );
+
+  template.hasResourceProperties(
+    "AWS::CloudFront::Function",
+    Match.objectLike({
+      FunctionCode: Match.stringLikeRegexp('request\\.method === "OPTIONS"'),
+    }),
   );
 });
 
