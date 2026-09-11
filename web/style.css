@@ -86,13 +86,21 @@ main {
   margin: 0;
 }
 
-.item-download {
+.item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+.item-download,
+.item-open-viewer {
   display: inline-block;
   color: var(--accent);
   text-decoration: none;
   font-weight: 600;
 }
 
-.item-download:hover {
+.item-download:hover,
+.item-open-viewer:hover {
   text-decoration: underline;
 }
