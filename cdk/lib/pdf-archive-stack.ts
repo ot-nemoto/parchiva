@@ -9,6 +9,7 @@ import {
 } from "aws-cdk-lib";
 import type { ICertificate } from "aws-cdk-lib/aws-certificatemanager";
 import {
+  AllowedMethods,
   type BehaviorOptions,
   CachePolicy,
   Function as CloudFrontFunction,
@@ -16,6 +17,7 @@ import {
   FunctionCode,
   FunctionEventType,
   FunctionRuntime,
+  ResponseHeadersPolicy,
   ViewerProtocolPolicy,
 } from "aws-cdk-lib/aws-cloudfront";
 import { S3BucketOrigin } from "aws-cdk-lib/aws-cloudfront-origins";
@@ -197,11 +199,56 @@ export class PdfArchiveStack extends Stack {
       maxTtl: Duration.days(365),
     });
 
-    // Site-wide Basic Auth: covers the web listing *and* objects/*, since
-    // object keys are otherwise only protected by being hard to guess (see
-    // docs/pdf-distribution-design.md section 1). Runs on viewer-request, so
-    // it's checked on every request, including ones that would otherwise be
-    // served straight from the CloudFront cache.
+    // objects/* is deliberately left off Basic Auth (see withBasicAuth below):
+    // it's protected only by the key being an unguessable random id, same as
+    // before Basic Auth existed (see docs/pdf-distribution-design.md section
+    // 1). This lets a shared PDF link be fetched cross-origin (no Authorization
+    // header involved, so no CORS preflight to get rejected by an auth check,
+    // and no credential to hand to a third-party page's JS) while keeping the
+    // full CloudFront cache/free-tier benefit (unlike a signed S3 URL, which
+    // would bypass CloudFront entirely). The listing (`/`) and manifest.json
+    // still require it, since either one leaking would let anyone enumerate
+    // every id without needing to already know it.
+    const objectsCorsPolicy = new ResponseHeadersPolicy(
+      this,
+      "ObjectsCorsPolicy",
+      {
+        responseHeadersPolicyName: `${NAMING_PREFIX}-objects-cors`,
+        comment: "Allows cross-origin fetch() of objects/* PDFs.",
+        corsBehavior: {
+          accessControlAllowCredentials: false,
+          accessControlAllowHeaders: ["*"],
+          accessControlAllowMethods: ["GET", "HEAD"],
+          accessControlAllowOrigins: ["*"],
+          originOverride: true,
+        },
+      },
+    );
+
+    // A cross-origin fetch() that isn't CORS-simple (e.g. a Range header,
+    // which PDF viewers commonly use for partial loads) makes the browser
+    // send an OPTIONS preflight first. S3 has no CORS config of its own and
+    // OPTIONS isn't in AllowedMethods.ALLOW_GET_HEAD (this behavior's
+    // default), so without this, CloudFront would reject the preflight
+    // itself with 403 before the response-headers policy above ever gets a
+    // chance to apply - failing the fetch even though the eventual GET would
+    // have worked. This function answers OPTIONS directly instead of
+    // forwarding it to origin.
+    const objectsCorsPreflightFunction = new CloudFrontFunction(
+      this,
+      "ObjectsCorsPreflightFunction",
+      {
+        functionName: `${NAMING_PREFIX}-objects-cors-preflight`,
+        code: FunctionCode.fromFile({
+          filePath: join(__dirname, "objects-cors-preflight-function.js"),
+        }),
+        runtime: FunctionRuntime.JS_2_0,
+      },
+    );
+
+    // Site-wide Basic Auth: covers the web listing and manifest.json. Runs on
+    // viewer-request, so it's checked on every request, including ones that
+    // would otherwise be served straight from the CloudFront cache.
     //
     // basic-auth-function.js is loaded as source (not compiled) because
     // cdk.json always runs this app via ts-node against cdk/bin - if that
@@ -226,9 +273,11 @@ export class PdfArchiveStack extends Stack {
       },
     );
 
-    // Every cache behavior must be built through this helper rather than
-    // attaching functionAssociations by hand, so Basic Auth can't be
-    // forgotten on some future 4th behavior.
+    // Every behavior that should require Basic Auth must be built through
+    // this helper rather than attaching functionAssociations by hand - it's
+    // not universal, though: objects/* deliberately omits it (see above) and
+    // has its own, different functionAssociations for the CORS preflight
+    // shortcut instead.
     const withBasicAuth = (behavior: BehaviorOptions): BehaviorOptions => ({
       ...behavior,
       functionAssociations: [
@@ -252,11 +301,21 @@ export class PdfArchiveStack extends Stack {
         cachePolicy: webCachePolicy,
       }),
       additionalBehaviors: {
-        [`${OBJECTS_PREFIX}*`]: withBasicAuth({
+        [`${OBJECTS_PREFIX}*`]: {
           origin: dataOrigin,
           viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
           cachePolicy: objectsCachePolicy,
-        }),
+          responseHeadersPolicy: objectsCorsPolicy,
+          // OPTIONS must be allowed here or CloudFront rejects the preflight
+          // itself (403) before objectsCorsPreflightFunction ever runs.
+          allowedMethods: AllowedMethods.ALLOW_GET_HEAD_OPTIONS,
+          functionAssociations: [
+            {
+              function: objectsCorsPreflightFunction,
+              eventType: FunctionEventType.VIEWER_REQUEST,
+            },
+          ],
+        },
         [MANIFEST_KEY]: withBasicAuth({
           origin: dataOrigin,
           viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
