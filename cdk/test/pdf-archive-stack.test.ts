@@ -342,22 +342,76 @@ test("the Basic Auth CloudFront Function embeds the given credentials, not the p
   );
 });
 
-test("Basic Auth is associated with all three cache behaviors (default, objects/*, manifest.json)", () => {
+test("Basic Auth is associated with the default (web) and manifest.json behaviors, but not objects/*", () => {
   const template = synthTemplate();
 
   const [distribution] = Object.values(
     template.findResources("AWS::CloudFront::Distribution"),
   );
   const config = distribution.Properties.DistributionConfig;
-  const behaviors = [config.DefaultCacheBehavior, ...config.CacheBehaviors];
 
-  assert.equal(behaviors.length, 3);
-  for (const behavior of behaviors) {
-    assert.deepEqual(
-      behavior.FunctionAssociations.map(
-        (association: { EventType: string }) => association.EventType,
-      ),
-      ["viewer-request"],
-    );
-  }
+  assert.deepEqual(
+    config.DefaultCacheBehavior.FunctionAssociations.map(
+      (association: { EventType: string }) => association.EventType,
+    ),
+    ["viewer-request"],
+  );
+
+  const manifestBehavior = config.CacheBehaviors.find(
+    (b: { PathPattern: string }) => b.PathPattern === "manifest.json",
+  );
+  assert.deepEqual(
+    manifestBehavior.FunctionAssociations.map(
+      (association: { EventType: string }) => association.EventType,
+    ),
+    ["viewer-request"],
+  );
+
+  const objectsBehavior = config.CacheBehaviors.find(
+    (b: { PathPattern: string }) => b.PathPattern === "objects/*",
+  );
+  assert.equal(
+    objectsBehavior.FunctionAssociations,
+    undefined,
+    "objects/* must not have Basic Auth - it's protected only by the unguessable random id",
+  );
+});
+
+test("objects/* returns a permissive CORS response header policy allowing cross-origin fetch()", () => {
+  const template = synthTemplate();
+
+  const [distribution] = Object.values(
+    template.findResources("AWS::CloudFront::Distribution"),
+  );
+  const config = distribution.Properties.DistributionConfig;
+  const objectsBehavior = config.CacheBehaviors.find(
+    (b: { PathPattern: string }) => b.PathPattern === "objects/*",
+  );
+  assert.ok(
+    objectsBehavior.ResponseHeadersPolicyId,
+    "expected objects/* to have a ResponseHeadersPolicy attached",
+  );
+
+  const manifestBehavior = config.CacheBehaviors.find(
+    (b: { PathPattern: string }) => b.PathPattern === "manifest.json",
+  );
+  assert.equal(
+    manifestBehavior.ResponseHeadersPolicyId,
+    undefined,
+    "manifest.json must not get the same permissive CORS policy",
+  );
+
+  template.hasResourceProperties(
+    "AWS::CloudFront::ResponseHeadersPolicy",
+    Match.objectLike({
+      ResponseHeadersPolicyConfig: Match.objectLike({
+        CorsConfig: Match.objectLike({
+          AccessControlAllowCredentials: false,
+          AccessControlAllowOrigins: { Items: ["*"] },
+          AccessControlAllowMethods: { Items: Match.arrayWith(["GET"]) },
+          OriginOverride: true,
+        }),
+      }),
+    }),
+  );
 });

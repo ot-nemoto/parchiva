@@ -238,3 +238,11 @@ repo/
 4. Lambda実装(issue-upload-url / update-manifest / cleanup-pending)
 5. Web静的ファイル実装
 6. デプロイ・動作確認
+
+## 10. `objects/*`のCORS対応(Basic認証を外す)
+
+- `objects/*`(PDF本体)からBasic認証を外し、代わりに`Access-Control-Allow-Origin: *`を返すCloudFront Response Headers Policyを付与する([#53](https://github.com/ot-nemoto/xxxapp/issues/53))
+- 背景: `/`(一覧)・`manifest.json`にBasic認証を追加した(#21)後も、`objects/*`自体は元々セクション1の「ランダムな文字列で推測しにくくする」設計だけで十分保護されている。別ドメインのページからPDFを`fetch`で読み込みたいという要望に対し、Basic認証が絡むとCORSのpreflight(OPTIONS)がAuthorizationヘッダー無しで来て認証エラーになる、または別ドメインのJSに資格情報を持たせる必要がある、という問題があったため、`objects/*`だけ元の設計(ランダムIDのみで保護)に戻した
+- **`/`・`manifest.json`はBasic認証を維持する**。ここを外すと全PDFのID・タイトルが誰でも見えるようになり、「ランダムIDだから安全」という前提が崩れるため
+- 代替案として、S3署名付きURL(有効期限あり)+S3ネイティブCORSも検討したが、CloudFrontを経由しないため365日キャッシュ・無料枠の恩恵が無くなる。CloudFrontの署名付きURL(Trusted Key Group)でキャッシュを維持する案も検討したが、既存のBasic認証Function(viewer-request)と別レイヤーの話になり、Functionの改修(署名検証をパスしたリクエストは認証スキップする分岐)が必要で複雑さが増すため見送った
+- **トレードオフ**: `objects/*`のURLを知っている人は、期限なく永続的にアクセスできる(署名付きURLのような自動失効は無い)。共有したPDFへのアクセスを後から止めたい場合は、そのPDFを削除するか別IDで再アップロードし直す必要がある
