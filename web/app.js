@@ -97,7 +97,12 @@ function renderItem(item) {
 function buildPdfViewerUrl(key) {
   // `key` (e.g. "objects/abc....pdf") is relative to this page's own origin;
   // pdf-viewer runs on a different origin and needs the full URL to fetch it.
-  const absolutePdfUrl = new URL(`/${key}`, location.origin).href;
+  // document.baseURI (not location.origin) as the resolution base: if this
+  // page were ever loaded with an opaque origin (e.g. a sandboxed iframe
+  // without allow-same-origin), location.origin serializes to the literal
+  // string "null", which new URL() can't parse as a base and throws -
+  // baseURI still resolves to a real URL in that case.
+  const absolutePdfUrl = new URL(`/${key}`, document.baseURI).href;
   const viewerUrl = new URL(PDF_VIEWER_BASE_URL);
   viewerUrl.searchParams.set("pdf", absolutePdfUrl);
   return viewerUrl.href;
