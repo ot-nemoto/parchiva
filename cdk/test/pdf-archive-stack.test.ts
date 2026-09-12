@@ -342,22 +342,122 @@ test("the Basic Auth CloudFront Function embeds the given credentials, not the p
   );
 });
 
-test("Basic Auth is associated with all three cache behaviors (default, objects/*, manifest.json)", () => {
+function hasBasicAuthAssociation(behavior: {
+  FunctionAssociations?: Array<{
+    EventType: string;
+    FunctionARN: { "Fn::GetAtt": string[] };
+  }>;
+}): boolean {
+  return (behavior.FunctionAssociations ?? []).some(
+    (association) =>
+      association.EventType === "viewer-request" &&
+      /^BasicAuthFunction/.test(association.FunctionARN["Fn::GetAtt"][0]),
+  );
+}
+
+test("Basic Auth is associated with the default (web) and manifest.json behaviors, but not objects/*", () => {
   const template = synthTemplate();
 
   const [distribution] = Object.values(
     template.findResources("AWS::CloudFront::Distribution"),
   );
   const config = distribution.Properties.DistributionConfig;
-  const behaviors = [config.DefaultCacheBehavior, ...config.CacheBehaviors];
 
-  assert.equal(behaviors.length, 3);
-  for (const behavior of behaviors) {
-    assert.deepEqual(
-      behavior.FunctionAssociations.map(
-        (association: { EventType: string }) => association.EventType,
-      ),
-      ["viewer-request"],
-    );
-  }
+  assert.ok(hasBasicAuthAssociation(config.DefaultCacheBehavior));
+
+  const manifestBehavior = config.CacheBehaviors.find(
+    (b: { PathPattern: string }) => b.PathPattern === "manifest.json",
+  );
+  assert.ok(hasBasicAuthAssociation(manifestBehavior));
+
+  const objectsBehavior = config.CacheBehaviors.find(
+    (b: { PathPattern: string }) => b.PathPattern === "objects/*",
+  );
+  assert.ok(
+    !hasBasicAuthAssociation(objectsBehavior),
+    "objects/* must not have Basic Auth - it's protected only by the unguessable random id",
+  );
+});
+
+test("objects/* allows OPTIONS and answers preflight itself, so a non-simple cross-origin fetch() isn't rejected before the CORS policy can apply", () => {
+  const template = synthTemplate();
+
+  const [distribution] = Object.values(
+    template.findResources("AWS::CloudFront::Distribution"),
+  );
+  const config = distribution.Properties.DistributionConfig;
+  const objectsBehavior = config.CacheBehaviors.find(
+    (b: { PathPattern: string }) => b.PathPattern === "objects/*",
+  );
+
+  assert.deepEqual(
+    [...objectsBehavior.AllowedMethods].sort(),
+    ["GET", "HEAD", "OPTIONS"].sort(),
+  );
+
+  const associations = objectsBehavior.FunctionAssociations ?? [];
+  assert.equal(associations.length, 1);
+  assert.equal(associations[0].EventType, "viewer-request");
+  assert.match(
+    associations[0].FunctionARN["Fn::GetAtt"][0],
+    /^ObjectsCorsPreflightFunction/,
+  );
+
+  template.hasResourceProperties(
+    "AWS::CloudFront::Function",
+    Match.objectLike({
+      FunctionCode: Match.stringLikeRegexp('request\\.method === "OPTIONS"'),
+    }),
+  );
+});
+
+test("objects/* returns a permissive CORS response header policy allowing cross-origin fetch()", () => {
+  const template = synthTemplate();
+
+  const [distribution] = Object.values(
+    template.findResources("AWS::CloudFront::Distribution"),
+  );
+  const config = distribution.Properties.DistributionConfig;
+  const objectsBehavior = config.CacheBehaviors.find(
+    (b: { PathPattern: string }) => b.PathPattern === "objects/*",
+  );
+  assert.ok(
+    objectsBehavior.ResponseHeadersPolicyId,
+    "expected objects/* to have a ResponseHeadersPolicy attached",
+  );
+
+  const manifestBehavior = config.CacheBehaviors.find(
+    (b: { PathPattern: string }) => b.PathPattern === "manifest.json",
+  );
+  assert.equal(
+    manifestBehavior.ResponseHeadersPolicyId,
+    undefined,
+    "manifest.json must not get the same permissive CORS policy",
+  );
+
+  template.hasResourceProperties(
+    "AWS::CloudFront::ResponseHeadersPolicy",
+    Match.objectLike({
+      ResponseHeadersPolicyConfig: Match.objectLike({
+        CorsConfig: Match.objectLike({
+          AccessControlAllowCredentials: false,
+          AccessControlAllowOrigins: { Items: ["*"] },
+          AccessControlAllowMethods: { Items: Match.arrayWith(["GET"]) },
+          // Accept-Ranges/Content-Range/ETag aren't CORS safelisted, so a
+          // cross-origin viewer's JS can't read them without this - which
+          // Range-based partial loading (PDF viewers) depends on.
+          // Content-Length is already safelisted; listed here for clarity.
+          AccessControlExposeHeaders: {
+            Items: Match.arrayWith([
+              "Accept-Ranges",
+              "Content-Range",
+              "Content-Length",
+              "ETag",
+            ]),
+          },
+          OriginOverride: true,
+        }),
+      }),
+    }),
+  );
 });
