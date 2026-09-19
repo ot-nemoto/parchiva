@@ -79,12 +79,19 @@ Web UI用にCloudFront経由の呼び出しを可能にする必要があるが�
 - 呼び出し元がCLI(`curl -T`)からブラウザ(`fetch`によるPUT)に変わるため、**Data BucketにS3ネイティブのCORS設定を新規に追加する**必要がある(`AllowedMethods: [PUT, OPTIONS]`, `AllowedOrigins: ["https://pdf.nemoto.click"]`, `AllowedHeaders: ["content-type"]`程度を想定)
 - これは`objects/*`用に既に付与しているCloudFront Response Headers Policy(`objectsCorsPolicy`。ダウンロード用の`GET, HEAD`のみ許可)とは別物である点に注意。あちらはCloudFrontのレスポンスヘッダーポリシーで、PUTの行き先であるS3バケット自体にはCORS設定が無い(PUTはCloudFrontを経由しないため、S3バケット側のネイティブCORS設定でしか制御できない)
 
-### 4. アップロードフォームの入力項目
+### 4. アップロード画面のURL構成
+
+- **案A(採用)**: `index.html`(一覧)には含めず、別ページ`web/upload.html`(+`web/upload.js`)を新設する。URLは`https://pdf.nemoto.click/upload.html`。`index.html`のヘッダーから当該ページへのリンクを1本張る
+- 案B: `index.html`に一覧とアップロードフォームを両方埋め込む(単一ページ化)
+- **採用理由**: 案Aは既存の「1ファイル1責務」の構成(`index.html`+`app.js` = 一覧表示専用)を崩さない。一覧を見るだけの訪問でアップロード用JSまで読み込む必要も無くなる。CloudFront側の変更は不要(`upload.html`は他の静的ファイルと同じくデフォルトビヘイビア=既存のBasic Authにそのまま乗る。新規ビヘイビアが要るのは`/api/upload-url`のみ)
+- **実装時の要確認事項**: `BucketDeployment`の`distributionPaths`([pdf-archive-stack.ts](../cdk/lib/pdf-archive-stack.ts))に`/upload.html`・`/upload.js`を追加し、デプロイの度にキャッシュ無効化されるようにする
+
+### 5. アップロードフォームの入力項目
 
 - `scripts/upload.sh`と同じ属性セットにする: ファイル(必須)、タイトル(必須)、カテゴリ(任意・1つ)、タグ(任意・複数)、説明(任意)、公開日(任意)
 - バリデーションはissue-upload-url Lambda側の既存ロジック([lambda/issue-upload-url/index.ts](../lambda/issue-upload-url/index.ts)の`parseRequestBody`)にそのまま委ねる。クライアント側は必須項目(ファイル・タイトル)の入力チェック程度に留め、二重実装しない
 
-### 5. アップロード完了確認の見せ方
+### 6. アップロード完了確認の見せ方
 
 - 既存の`web/app.js`と同じ手法(`fetch("/manifest.json")`)でポーリングし、対象idのエントリが`confirmed`になったらUI上に成功表示する。`scripts/upload.sh`の「確認(ポーリング)」ステップと同じ考え方をブラウザ版に移植する
 - PUT自体が完了した時点で「アップロード成功」を表示し、ポーリングがタイムアウトしても失敗扱いにはしない(`scripts/upload.sh`と同じ方針。反映待ちの可能性がある旨のみ表示する)
