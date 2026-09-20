@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PDFアップロード - PDF Archive</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <h1>PDF Archive</h1>
+      <nav><a href="/">一覧へ戻る</a></nav>
+    </header>
+    <main>
+      <h2>PDFをアップロード</h2>
+
+      <form class="upload-form" id="uploadForm">
+        <div class="field">
+          <label class="required" for="file">ファイル</label>
+          <label class="file-drop" id="fileDrop" for="file">
+            <span class="filename" id="filenameLabel">PDFファイルを選択…</span>
+            <span class="pick-btn">選択</span>
+          </label>
+          <input type="file" id="file" name="file" accept="application/pdf" />
+        </div>
+
+        <div class="field">
+          <label class="required" for="title">タイトル</label>
+          <input type="text" id="title" name="title" maxlength="200" placeholder="例: 2026年度 予算計画" />
+        </div>
+
+        <div class="field">
+          <label for="tagInputField">タグ <span class="hint">(任意・複数可。Enterで追加)</span></label>
+          <div class="tag-input" id="tagInput">
+            <input type="text" id="tagInputField" placeholder="タグを入力してEnter" />
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="description">説明 <span class="hint">(任意)</span></label>
+          <textarea id="description" name="description" placeholder="例: 第3四半期の実績を含む"></textarea>
+        </div>
+
+        <div class="form-actions">
+          <button type="submit" class="submit-btn" id="submitBtn">アップロード</button>
+        </div>
+      </form>
+
+      <div class="status-panel" id="statusPanel" hidden>
+        <div class="steps" id="steps">
+          <div class="step" data-step="issue">
+            <span class="dot"></span>
+            <span>アップロードURLを発行</span>
+          </div>
+          <div class="step" data-step="put">
+            <span class="dot"></span>
+            <span>ファイルをアップロード</span>
+          </div>
+          <div class="progress-track" id="progressTrack" hidden><div class="progress-fill" id="progressFill"></div></div>
+          <div class="step" data-step="confirm">
+            <span class="dot"></span>
+            <span>反映を確認</span>
+          </div>
+        </div>
+        <div id="resultArea"></div>
+      </div>
+    </main>
+    <script src="upload.js" type="module"></script>
+  </body>
+</html>

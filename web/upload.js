@@ -1,0 +1,249 @@
+import { buildPdfViewerUrl, toDownloadFilename } from "./common.js";
+
+// Matches scripts/upload.sh's POLL_ATTEMPTS/POLL_INTERVAL_SECONDS (see
+// docs/upload-script-design.md) so the browser and CLI give confirmed/pending
+// roughly the same amount of time to show up before giving up on polling.
+const POLL_ATTEMPTS = 30;
+const POLL_INTERVAL_MS = 1000;
+
+const fileInput = document.getElementById("file");
+const fileDropLabel = document.getElementById("filenameLabel");
+const titleInput = document.getElementById("title");
+const descriptionInput = document.getElementById("description");
+const form = document.getElementById("uploadForm");
+const submitBtn = document.getElementById("submitBtn");
+const statusPanel = document.getElementById("statusPanel");
+const resultArea = document.getElementById("resultArea");
+const progressTrack = document.getElementById("progressTrack");
+const progressFill = document.getElementById("progressFill");
+const tagInputWrap = document.getElementById("tagInput");
+const tagInputField = document.getElementById("tagInputField");
+
+let tags = [];
+
+fileInput.addEventListener("change", () => {
+  const file = fileInput.files[0];
+  fileDropLabel.textContent = file ? file.name : "PDFファイルを選択…";
+  fileDropLabel.classList.toggle("chosen", Boolean(file));
+});
+
+function renderTags() {
+  tagInputWrap.querySelectorAll(".tag-chip").forEach((el) => {
+    el.remove();
+  });
+  tags.forEach((tag, i) => {
+    const chip = document.createElement("span");
+    chip.className = "tag-chip";
+    chip.textContent = tag;
+
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.setAttribute("aria-label", `${tag}を削除`);
+    remove.textContent = "×";
+    remove.addEventListener("click", () => {
+      tags.splice(i, 1);
+      renderTags();
+    });
+    chip.appendChild(remove);
+
+    tagInputWrap.insertBefore(chip, tagInputField);
+  });
+}
+
+tagInputField.addEventListener("keydown", (e) => {
+  // isComposing is true while an IME conversion (e.g. Japanese romaji->kanji)
+  // is in progress; the Enter that confirms the conversion must not also
+  // commit the tag, or IME input becomes unusable here.
+  if (e.isComposing) return;
+  if (e.key === "Enter" || e.key === ",") {
+    e.preventDefault();
+    const value = tagInputField.value.trim();
+    if (value && !tags.includes(value)) {
+      tags.push(value);
+      renderTags();
+    }
+    tagInputField.value = "";
+  } else if (
+    e.key === "Backspace" &&
+    tagInputField.value === "" &&
+    tags.length
+  ) {
+    tags.pop();
+    renderTags();
+  }
+});
+
+function setStep(name, state) {
+  const el = document.querySelector(`.step[data-step="${name}"]`);
+  el.classList.remove("active", "done", "error");
+  if (state) el.classList.add(state);
+}
+
+function resetStatusPanel() {
+  for (const step of ["issue", "put", "confirm"]) setStep(step, null);
+  progressTrack.hidden = true;
+  progressFill.style.width = "0%";
+  resultArea.innerHTML = "";
+}
+
+function buildAttributes() {
+  const attributes = {};
+  if (tags.length > 0) attributes.tags = tags;
+  const description = descriptionInput.value.trim();
+  if (description) attributes.description = description;
+  return attributes;
+}
+
+async function issueUploadUrl(title, attributes) {
+  const response = await fetch("/api/upload-url", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ title, attributes }),
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(
+      body.message ||
+        `アップロードURLの発行に失敗しました(HTTP ${response.status})`,
+    );
+  }
+  return body;
+}
+
+function putFile(uploadUrl, file, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", uploadUrl);
+    xhr.setRequestHeader("Content-Type", "application/pdf");
+    xhr.upload.addEventListener("progress", (e) => {
+      if (e.lengthComputable) onProgress((e.loaded / e.total) * 100);
+    });
+    xhr.addEventListener("load", () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve();
+      } else {
+        reject(new Error(`アップロードに失敗しました(HTTP ${xhr.status})`));
+      }
+    });
+    xhr.addEventListener("error", () => {
+      reject(new Error("アップロードに失敗しました(接続エラー)"));
+    });
+    xhr.send(file);
+  });
+}
+
+function wait(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function pollConfirmed(id) {
+  for (let attempt = 0; attempt < POLL_ATTEMPTS; attempt++) {
+    try {
+      const response = await fetch("/manifest.json", { cache: "no-store" });
+      if (response.ok) {
+        const manifest = await response.json();
+        const item = (manifest.items ?? []).find((i) => i.id === id);
+        if (item && item.status === "confirmed") return true;
+      }
+    } catch {
+      // Transient fetch failure while polling isn't fatal - the upload
+      // itself already succeeded; keep retrying until POLL_ATTEMPTS runs out.
+    }
+    await wait(POLL_INTERVAL_MS);
+  }
+  return false;
+}
+
+function renderResult({ title, key, confirmed }) {
+  const note = confirmed
+    ? ""
+    : "<p>反映待ちの可能性があります。しばらくしてから一覧をご確認ください。</p>";
+  resultArea.innerHTML = `
+    <div class="result-card success">
+      <p class="result-title">アップロード完了</p>
+      <p>「${escapeHtml(title)}」を登録しました</p>
+      ${note}
+      <div class="result-actions">
+        <a href="/${key}" download="${escapeHtml(toDownloadFilename(title))}">ダウンロード</a>
+        <a href="${buildPdfViewerUrl(key)}" target="_blank" rel="noopener noreferrer">別画面で開く</a>
+        <button type="button" class="retry-btn" id="retryBtn">別のPDFをアップロード</button>
+      </div>
+    </div>`;
+  document.getElementById("retryBtn").addEventListener("click", resetForm);
+}
+
+function renderError(step, message) {
+  setStep(step, "error");
+  resultArea.innerHTML = `
+    <div class="result-card error">
+      <p class="result-title">アップロードに失敗しました</p>
+      <p>${escapeHtml(message)}</p>
+      <div class="result-actions">
+        <button type="button" class="retry-btn" id="retryBtn">やり直す</button>
+      </div>
+    </div>`;
+  document.getElementById("retryBtn").addEventListener("click", resetForm);
+}
+
+function resetForm() {
+  form.reset();
+  fileDropLabel.textContent = "PDFファイルを選択…";
+  fileDropLabel.classList.remove("chosen");
+  tags = [];
+  renderTags();
+  statusPanel.hidden = true;
+  submitBtn.disabled = false;
+}
+
+function escapeHtml(value) {
+  const div = document.createElement("div");
+  div.textContent = value;
+  return div.innerHTML;
+}
+
+form.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const file = fileInput.files[0];
+  const title = titleInput.value.trim();
+  if (!file || !title) {
+    window.alert("ファイルとタイトルは必須です。");
+    return;
+  }
+
+  statusPanel.hidden = false;
+  resetStatusPanel();
+  submitBtn.disabled = true;
+
+  try {
+    setStep("issue", "active");
+    const { id, key, uploadUrl } = await issueUploadUrl(
+      title,
+      buildAttributes(),
+    );
+    setStep("issue", "done");
+
+    setStep("put", "active");
+    progressTrack.hidden = false;
+    await putFile(uploadUrl, file, (percent) => {
+      progressFill.style.width = `${percent}%`;
+    });
+    setStep("put", "done");
+
+    setStep("confirm", "active");
+    const confirmed = await pollConfirmed(id);
+    // Only show the step as done when it actually confirmed - marking it
+    // done unconditionally would show a green checkmark right next to
+    // renderResult()'s "反映待ちの可能性があります" note on a poll timeout,
+    // contradicting itself. The upload itself already succeeded either way
+    // (see docs/upload-ui-design.md decision 6), so this never becomes "error".
+    setStep("confirm", confirmed ? "done" : null);
+
+    renderResult({ title, key, confirmed });
+  } catch (error) {
+    console.error(error);
+    const activeStep = document.querySelector(".step.active");
+    renderError(activeStep ? activeStep.dataset.step : "issue", error.message);
+  } finally {
+    submitBtn.disabled = false;
+  }
+});
