@@ -258,11 +258,15 @@ form.addEventListener("submit", async (e) => {
     setStep("confirm", confirmed ? "done" : null);
 
     renderResult({ title, key, confirmed });
+    // Left disabled deliberately: the form still holds the just-uploaded
+    // file/title/tags, so re-enabling here would let a stray extra click on
+    // "アップロード" silently re-submit the exact same PDF as a duplicate
+    // entry. Only "別のPDFをアップロード" (resetForm) re-enables it, since
+    // that also clears the fields first.
   } catch (error) {
     console.error(error);
     const activeStep = document.querySelector(".step.active");
     renderError(activeStep ? activeStep.dataset.step : "issue", error.message);
-  } finally {
     submitBtn.disabled = false;
   }
 });
