@@ -88,7 +88,9 @@ Web UI用にCloudFront経由の呼び出しを可能にする必要があるが�
 
 ### 5. アップロードフォームの入力項目
 
-- `scripts/upload.sh`と同じ属性セットにする: ファイル(必須)、タイトル(必須)、カテゴリ(任意・1つ)、タグ(任意・複数)、説明(任意)、公開日(任意)
+- `scripts/upload.sh`の属性セットのうち、**カテゴリ・公開日は現時点でWeb UIには含めない**。表示する項目は: ファイル(必須)、タイトル(必須)、タグ(任意・複数)、説明(任意)
+  - カテゴリ・公開日はissue-upload-url側の仕様(`attributes`は任意項目)としては存在し続ける。CLI(`scripts/upload.sh --category`/`--published-date`)からは引き続き設定可能で、Web UIから未設定のまま登録されたエントリも後から`manifest.json`を直接編集すれば設定できる(README「登録済みのタイトル・属性を修正したい」と同じ手順)
+  - 必要になった場合はWeb UI側にフィールドを追加するだけで済む(Lambda側の変更は不要)
 - バリデーションはissue-upload-url Lambda側の既存ロジック([lambda/issue-upload-url/index.ts](../lambda/issue-upload-url/index.ts)の`parseRequestBody`)にそのまま委ねる。クライアント側は必須項目(ファイル・タイトル)の入力チェック程度に留め、二重実装しない
 
 ### 6. アップロード完了確認の見せ方
