@@ -94,7 +94,9 @@ function setStep(name, state) {
 }
 
 function resetStatusPanel() {
-  for (const step of ["issue", "put", "confirm"]) setStep(step, null);
+  for (const el of document.querySelectorAll(".step")) {
+    el.classList.remove("active", "done", "error");
+  }
   progressTrack.hidden = true;
   progressFill.style.width = "0%";
   resultArea.innerHTML = "";
@@ -143,15 +145,35 @@ async function issueUploadUrl(title, attributes) {
   return body;
 }
 
+// How long to wait without any upload-progress event before treating the
+// connection as stalled (e.g. Wi-Fi drop, a proxy silently holding the
+// socket open). This resets on every progress event, so it does not limit
+// the upload's total duration - only genuinely stuck transfers (which would
+// otherwise leave neither "load" nor "error" firing, hanging the UI forever
+// with no retry) get cut off.
+const STALL_TIMEOUT_MS = 60_000;
+
 function putFile(uploadUrl, file, onProgress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", uploadUrl);
     xhr.setRequestHeader("Content-Type", "application/pdf");
+
+    let stallTimer;
+    const armStallTimer = () => {
+      clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => xhr.abort(), STALL_TIMEOUT_MS);
+    };
+    armStallTimer();
+
     xhr.upload.addEventListener("progress", (e) => {
-      if (e.lengthComputable) onProgress((e.loaded / e.total) * 100);
+      armStallTimer();
+      if (e.lengthComputable && e.total > 0) {
+        onProgress((e.loaded / e.total) * 100);
+      }
     });
     xhr.addEventListener("load", () => {
+      clearTimeout(stallTimer);
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve();
       } else {
@@ -159,7 +181,16 @@ function putFile(uploadUrl, file, onProgress) {
       }
     });
     xhr.addEventListener("error", () => {
+      clearTimeout(stallTimer);
       reject(new Error("アップロードに失敗しました(接続エラー)"));
+    });
+    xhr.addEventListener("abort", () => {
+      clearTimeout(stallTimer);
+      reject(
+        new Error(
+          "アップロードがタイムアウトしました(通信が停止した可能性があります)",
+        ),
+      );
     });
     xhr.send(file);
   });
