@@ -61,6 +61,7 @@ flowchart LR
 - **案A(採用)**: CloudFrontに`/api/upload-url`ビヘイビアを追加し、既存のBasic Auth Function([pdf-archive-stack.ts](../cdk/lib/pdf-archive-stack.ts)の`withBasicAuth`)を付与、オリジンをissue-upload-urlのFunction URLにする
 - 案B: Function URLを直接公開(`pdf-archive-issue-upload-url....lambda-url.ap-northeast-1.on.aws`)し、Lambda内で独自にBasic認証・CORSを実装する
 - **採用理由**: 案Aはブラウザから見て同一オリジン(`pdf.nemoto.click`)へのリクエストになるため、認証機構が既存のCloudFront Function 1箇所に一元化でき、CORS設定も一切不要になる。案Bは別オリジンになるため、Basic認証・CORS双方をLambda内に自前実装する必要があり、認証ロジックが2箇所(CloudFront Function・Lambda)に分散して二重管理になる
+- **実装時の要確認事項**: 既存の`/`・`manifest.json`ビヘイビア([pdf-archive-stack.ts](../cdk/lib/pdf-archive-stack.ts))は`allowedMethods`未指定(デフォルトのGET/HEADのみ)なので、`/api/upload-url`ビヘイビアだけは明示的に`AllowedMethods.ALLOW_ALL`等でPOSTを許可する必要がある。指定を忘れると①のPOSTがissue-upload-urlに届く前にCloudFrontに拒否される
 
 ### 2. issue-upload-urlのFunction URLをCloudFront経由に限定する方法
 
@@ -70,7 +71,7 @@ Web UI用にCloudFront経由の呼び出しを可能にする必要があるが�
 
 - **案A(採用)**: [CloudFront Origin Access Control (OAC) for Lambda Function URL](https://aws.amazon.com/about-aws/whats-new/2024/04/amazon-cloudfront-oac-lambda-function-url-origins)を使う。`authType`は`AWS_IAM`のまま変更せず、CloudFrontがOAC経由でSigV4署名してオリジンへ転送する。Lambda側にはCloudFrontサービスプリンシパル(`cloudfront.amazonaws.com`)からの`lambda:InvokeFunctionUrl`を、該当ディストリビューションARNに限定して許可するリソースベースポリシーを追加する
 - 案B: `authType`を`NONE`にし、CloudFrontのViewerRequest Functionで合言葉ヘッダーを付与、Lambda側で検証する
-- **採用理由**: 本リポジトリが使用しているCDK(v2.268.0)には`FunctionUrlOrigin.withOriginAccessControl()`が既に存在し、既存の`S3BucketOrigin.withOriginAccessControl()`(`webOrigin`・`dataOrigin`で使用中)と全く同じ考え方・書き方で完結する。`authType`を変える必要が無いためCLI経由(`aws lambda invoke`)の既存動作にも一切影響しない。案Bは合言葉ヘッダーというCDK標準機能の範囲外の自前実装になり、値のローテーション等シークレット管理が余計に増える
+- **採用理由**: 本リポジトリが使用しているCDK(`package.json`指定のv2.269.0)には`FunctionUrlOrigin.withOriginAccessControl()`が既に存在し、既存の`S3BucketOrigin.withOriginAccessControl()`(`webOrigin`・`dataOrigin`で使用中)と全く同じ考え方・書き方で完結する。`authType`を変える必要が無いためCLI経由(`aws lambda invoke`)の既存動作にも一切影響しない。案Bは合言葉ヘッダーというCDK標準機能の範囲外の自前実装になり、値のローテーション等シークレット管理が余計に増える
 - **実装時の要確認事項**: `FunctionUrlOrigin.withOriginAccessControl()`がLambda側の`AddPermission`(`lambda:InvokeFunctionUrl`をCloudFrontサービスプリンシパルへ許可)まで自動生成するか、`cdk synth`後のテンプレートで確認する。生成されない場合は`issueUploadUrlFn.addPermission(...)`等を明示的に追加する
 
 ### 3. presigned PUTをブラウザから直接行うための変更
