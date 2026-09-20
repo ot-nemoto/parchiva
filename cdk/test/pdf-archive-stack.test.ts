@@ -486,6 +486,40 @@ test("CloudFront (via OAC) is granted lambda:InvokeFunctionUrl on issue-upload-u
   );
 });
 
+test("CloudFront is also granted plain lambda:InvokeFunction on issue-upload-url (required alongside InvokeFunctionUrl since Oct 2025)", () => {
+  const template = synthTemplate();
+
+  const [distributionId] = Object.keys(
+    template.findResources("AWS::CloudFront::Distribution"),
+  );
+
+  const permissions = template.findResources("AWS::Lambda::Permission", {
+    Properties: Match.objectLike({
+      Action: "lambda:InvokeFunction",
+      Principal: "cloudfront.amazonaws.com",
+    }),
+  });
+  const [permission] = Object.values(permissions);
+  assert.ok(
+    permission,
+    "expected a second Lambda permission granting plain InvokeFunction - without it, Lambda rejects otherwise-correctly-OAC-signed requests with a generic 403 Forbidden before the handler ever runs",
+  );
+  assert.match(
+    JSON.stringify(permission.Properties.FunctionName),
+    /IssueUploadUrlFunction/,
+  );
+  assert.equal(
+    permission.Properties.InvokedViaFunctionUrl,
+    true,
+    "must be scoped to function-URL invocations only, not Lambda's regular Invoke API",
+  );
+  assert.match(
+    JSON.stringify(permission.Properties.SourceArn),
+    new RegExp(distributionId),
+    "the permission must be scoped to this specific distribution, not any distribution",
+  );
+});
+
 test("issue-upload-url's Function URL keeps AWS_IAM auth (required for OAC's SigV4 signing)", () => {
   const template = synthTemplate();
 

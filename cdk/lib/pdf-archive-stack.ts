@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  Aws,
   CfnOutput,
   Duration,
   RemovalPolicy,
@@ -25,7 +26,7 @@ import {
   FunctionUrlOrigin,
   S3BucketOrigin,
 } from "aws-cdk-lib/aws-cloudfront-origins";
-import { FunctionUrlAuthType } from "aws-cdk-lib/aws-lambda";
+import { CfnPermission, FunctionUrlAuthType } from "aws-cdk-lib/aws-lambda";
 import { SqsDestination } from "aws-cdk-lib/aws-lambda-destinations";
 import { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
 import {
@@ -390,6 +391,23 @@ export class PdfArchiveStack extends Stack {
             OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
         }),
       },
+    });
+
+    // FunctionUrlOrigin.withOriginAccessControl (used for issueUploadUrlOrigin
+    // above) only grants CloudFront lambda:InvokeFunctionUrl. Since October
+    // 2025, Lambda Function URLs also require lambda:InvokeFunction on every
+    // call (see "Using the AWS_IAM auth type" at
+    // https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html) - without
+    // this second grant, CloudFront's otherwise-correctly-signed requests get
+    // rejected with a generic 403 Forbidden before issue-upload-url's code
+    // ever runs. invokedViaFunctionUrl scopes this strictly to function-URL
+    // invocations, not Lambda's regular Invoke API.
+    new CfnPermission(this, "AllowCloudFrontInvokeFunction", {
+      action: "lambda:InvokeFunction",
+      functionName: issueUploadUrlFn.functionArn,
+      principal: "cloudfront.amazonaws.com",
+      sourceArn: `arn:${Aws.PARTITION}:cloudfront::${Aws.ACCOUNT_ID}:distribution/${distribution.distributionId}`,
+      invokedViaFunctionUrl: true,
     });
 
     new CfnOutput(this, "DistributionDomainName", {
