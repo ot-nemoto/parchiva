@@ -46,6 +46,14 @@ gh workflow run ci.yml --ref develop
 
 ## PDFをアップロードする
 
+### Web UIから
+
+[https://pdf.nemoto.click/upload.html](https://pdf.nemoto.click/upload.html)からアップロードできる(サイト全体と同じBasic認証で保護されている)。ファイル・タイトルを入力して「アップロード」を押すだけで、presigned URL発行→アップロード→反映確認までブラウザ側で行う。
+
+カテゴリ・公開日は現時点でWeb UIには無い(タグ・説明のみ)。設定したい場合は後述のCLIか、「登録済みのタイトル・属性を修正したい」の手動編集を使う。設計の詳細は[docs/upload-ui-design.md](docs/upload-ui-design.md)を参照。
+
+### CLIから
+
 `scripts/upload.sh`でpresigned URL発行→アップロード→`confirmed`確認までを1コマンドで実行できる。
 
 ```sh

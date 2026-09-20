@@ -266,9 +266,13 @@ test("both S3 origins use Origin Access Control, not the legacy OAI", () => {
     OriginAccessControlId?: unknown;
     S3OriginConfig?: { OriginAccessIdentity?: string };
   }>;
+  // Scoped to S3 origins specifically: the distribution also has a third,
+  // non-S3 origin (issue-upload-url's Function URL, covered by its own test
+  // below) which likewise uses OAC but has no S3OriginConfig at all.
+  const s3Origins = origins.filter((origin) => origin.S3OriginConfig);
 
-  assert.equal(origins.length, 2);
-  for (const origin of origins) {
+  assert.equal(s3Origins.length, 2);
+  for (const origin of s3Origins) {
     assert.ok(
       origin.OriginAccessControlId,
       "expected an OriginAccessControlId on every S3 origin",
@@ -279,12 +283,6 @@ test("both S3 origins use Origin Access Control, not the legacy OAI", () => {
       "OAI should be empty - OAC is used instead",
     );
   }
-
-  assert.equal(
-    Object.keys(template.findResources("AWS::CloudFront::OriginAccessControl"))
-      .length,
-    2,
-  );
 });
 
 test("requests to the bare domain serve index.html instead of 403ing", () => {
@@ -312,7 +310,15 @@ test("web/ deploys to WebBucket and invalidates only the deployed web paths (not
       DistributionId: Match.objectLike({
         Ref: Match.stringLikeRegexp("Distribution"),
       }),
-      DistributionPaths: ["/", "/index.html", "/app.js", "/style.css"],
+      DistributionPaths: [
+        "/",
+        "/index.html",
+        "/app.js",
+        "/style.css",
+        "/upload.html",
+        "/upload.js",
+        "/common.js",
+      ],
     }),
   );
 });
@@ -409,6 +415,132 @@ test("objects/* allows OPTIONS and answers preflight itself, so a non-simple cro
       FunctionCode: Match.stringLikeRegexp('request\\.method === "OPTIONS"'),
     }),
   );
+});
+
+test("/api/upload-url proxies to issue-upload-url's Function URL via OAC, with Basic Auth and POST allowed", () => {
+  const template = synthTemplate();
+
+  const [distribution] = Object.values(
+    template.findResources("AWS::CloudFront::Distribution"),
+  );
+  const config = distribution.Properties.DistributionConfig;
+  const uploadBehavior = config.CacheBehaviors.find(
+    (b: { PathPattern: string }) => b.PathPattern === "/api/upload-url",
+  );
+
+  assert.ok(uploadBehavior, "expected an /api/upload-url cache behavior");
+  assert.ok(
+    hasBasicAuthAssociation(uploadBehavior),
+    "/api/upload-url must require the same site-wide Basic Auth",
+  );
+  assert.ok(
+    uploadBehavior.AllowedMethods.includes("POST"),
+    "/api/upload-url must allow POST - every other behavior defaults to GET/HEAD only",
+  );
+
+  // The origin it points to must be a Lambda Function URL origin protected by
+  // an Origin Access Control (not a plain public custom origin).
+  const origin = config.Origins.find(
+    (o: { Id: string }) => o.Id === uploadBehavior.TargetOriginId,
+  );
+  assert.ok(origin.CustomOriginConfig, "expected a custom (non-S3) origin");
+  assert.ok(
+    origin.OriginAccessControlId,
+    "expected the Lambda Function URL origin to use an Origin Access Control",
+  );
+
+  assert.equal(
+    Object.keys(template.findResources("AWS::CloudFront::OriginAccessControl"))
+      .length,
+    3,
+    "expected 3 OACs total: WebBucket, DataBucket, and issue-upload-url's Function URL",
+  );
+});
+
+test("CloudFront (via OAC) is granted lambda:InvokeFunctionUrl on issue-upload-url, scoped to this distribution", () => {
+  const template = synthTemplate();
+
+  const [distributionId] = Object.keys(
+    template.findResources("AWS::CloudFront::Distribution"),
+  );
+
+  const permissions = template.findResources("AWS::Lambda::Permission", {
+    Properties: Match.objectLike({
+      Action: "lambda:InvokeFunctionUrl",
+      Principal: "cloudfront.amazonaws.com",
+    }),
+  });
+  const [permission] = Object.values(permissions);
+  assert.ok(
+    permission,
+    "expected a Lambda permission granting CloudFront invocation of the Function URL",
+  );
+  assert.match(
+    JSON.stringify(permission.Properties.FunctionName),
+    /IssueUploadUrlFunction/,
+  );
+  assert.match(
+    JSON.stringify(permission.Properties.SourceArn),
+    new RegExp(distributionId),
+    "the permission must be scoped to this specific distribution, not any distribution",
+  );
+});
+
+test("CloudFront is also granted plain lambda:InvokeFunction on issue-upload-url (required alongside InvokeFunctionUrl since Oct 2025)", () => {
+  const template = synthTemplate();
+
+  const [distributionId] = Object.keys(
+    template.findResources("AWS::CloudFront::Distribution"),
+  );
+
+  const permissions = template.findResources("AWS::Lambda::Permission", {
+    Properties: Match.objectLike({
+      Action: "lambda:InvokeFunction",
+      Principal: "cloudfront.amazonaws.com",
+    }),
+  });
+  const [permission] = Object.values(permissions);
+  assert.ok(
+    permission,
+    "expected a second Lambda permission granting plain InvokeFunction - without it, Lambda rejects otherwise-correctly-OAC-signed requests with a generic 403 Forbidden before the handler ever runs",
+  );
+  assert.match(
+    JSON.stringify(permission.Properties.FunctionName),
+    /IssueUploadUrlFunction/,
+  );
+  assert.equal(
+    permission.Properties.InvokedViaFunctionUrl,
+    true,
+    "must be scoped to function-URL invocations only, not Lambda's regular Invoke API",
+  );
+  assert.match(
+    JSON.stringify(permission.Properties.SourceArn),
+    new RegExp(distributionId),
+    "the permission must be scoped to this specific distribution, not any distribution",
+  );
+});
+
+test("issue-upload-url's Function URL keeps AWS_IAM auth (required for OAC's SigV4 signing)", () => {
+  const template = synthTemplate();
+
+  template.hasResourceProperties(
+    "AWS::Lambda::Url",
+    Match.objectLike({ AuthType: "AWS_IAM" }),
+  );
+});
+
+test("Data Bucket allows browser PUT to a presigned URL only from the site's own origin", () => {
+  const template = synthTemplate();
+
+  const buckets = template.findResources("AWS::S3::Bucket");
+  const [, dataBucket] =
+    Object.entries(buckets).find(([id]) => id.startsWith("DataBucket")) ?? [];
+  assert.ok(dataBucket, "expected a DataBucket resource");
+
+  const rules = dataBucket.Properties.CorsConfiguration.CorsRules;
+  assert.equal(rules.length, 1);
+  assert.deepEqual(rules[0].AllowedMethods, ["PUT"]);
+  assert.deepEqual(rules[0].AllowedOrigins, ["https://pdf.nemoto.click"]);
 });
 
 test("objects/* returns a permissive CORS response header policy allowing cross-origin fetch()", () => {
