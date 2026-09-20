@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  Aws,
   CfnOutput,
   Duration,
   RemovalPolicy,
@@ -17,11 +18,15 @@ import {
   FunctionCode,
   FunctionEventType,
   FunctionRuntime,
+  OriginRequestPolicy,
   ResponseHeadersPolicy,
   ViewerProtocolPolicy,
 } from "aws-cdk-lib/aws-cloudfront";
-import { S3BucketOrigin } from "aws-cdk-lib/aws-cloudfront-origins";
-import { FunctionUrlAuthType } from "aws-cdk-lib/aws-lambda";
+import {
+  FunctionUrlOrigin,
+  S3BucketOrigin,
+} from "aws-cdk-lib/aws-cloudfront-origins";
+import { CfnPermission, FunctionUrlAuthType } from "aws-cdk-lib/aws-lambda";
 import { SqsDestination } from "aws-cdk-lib/aws-lambda-destinations";
 import { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
 import {
@@ -29,6 +34,7 @@ import {
   Bucket,
   BucketEncryption,
   EventType,
+  HttpMethods,
 } from "aws-cdk-lib/aws-s3";
 import { BucketDeployment, Source } from "aws-cdk-lib/aws-s3-deployment";
 import { LambdaDestination } from "aws-cdk-lib/aws-s3-notifications";
@@ -67,6 +73,19 @@ export class PdfArchiveStack extends Stack {
       enforceSSL: true,
       // Holds original PDFs; never let a stack update/destroy delete real data.
       removalPolicy: RemovalPolicy.RETAIN,
+      // Lets the browser upload UI (web/upload.js) PUT directly to a presigned
+      // URL (see docs/upload-ui-design.md decision 3). This PUT bypasses
+      // CloudFront entirely (same as the CLI's `curl -T` today), so it can
+      // only be allowed via the bucket's own native CORS config - CloudFront's
+      // objectsCorsPolicy below is a separate, GET/HEAD-only response headers
+      // policy that doesn't apply to this direct-to-S3 path.
+      cors: [
+        {
+          allowedMethods: [HttpMethods.PUT],
+          allowedOrigins: [`https://${SUBDOMAIN}`],
+          allowedHeaders: ["content-type"],
+        },
+      ],
     });
 
     const webBucket = new Bucket(this, "WebBucket", {
@@ -119,8 +138,15 @@ export class PdfArchiveStack extends Stack {
     dataBucket.grantPut(issueUploadUrlFn, MANIFEST_KEY);
     dataBucket.grantPut(issueUploadUrlFn, `${OBJECTS_PREFIX}*`);
 
-    // AWS_IAM auth: only SigV4-signed requests (AWS CLI/SDK) can call this; no public UI.
-    issueUploadUrlFn.addFunctionUrl({
+    // AWS_IAM auth: only SigV4-signed requests can call this directly - either
+    // the CLI (`aws lambda invoke`, a separate Invoke API call that doesn't go
+    // through this Function URL at all) or CloudFront itself via the Origin
+    // Access Control below (which signs on the distribution's behalf, so the
+    // browser upload UI never needs AWS credentials of its own). authType
+    // stays AWS_IAM rather than NONE - OAC requires it (see
+    // docs/upload-ui-design.md decision 2) - so this Function URL still can't
+    // be invoked directly by an arbitrary caller.
+    const issueUploadUrlFunctionUrl = issueUploadUrlFn.addFunctionUrl({
       authType: FunctionUrlAuthType.AWS_IAM,
     });
 
@@ -179,6 +205,14 @@ export class PdfArchiveStack extends Stack {
 
     const webOrigin = S3BucketOrigin.withOriginAccessControl(webBucket);
     const dataOrigin = S3BucketOrigin.withOriginAccessControl(dataBucket);
+    // FunctionUrlOrigin.withOriginAccessControl signs each CloudFront->Lambda
+    // request with SigV4 on the distribution's behalf, and also grants the
+    // matching lambda:InvokeFunctionUrl permission scoped to this specific
+    // distribution automatically - no manual addPermission call needed (see
+    // docs/upload-ui-design.md decision 2).
+    const issueUploadUrlOrigin = FunctionUrlOrigin.withOriginAccessControl(
+      issueUploadUrlFunctionUrl,
+    );
 
     const webCachePolicy = new CachePolicy(this, "WebCachePolicy", {
       cachePolicyName: `${NAMING_PREFIX}-web`,
@@ -337,7 +371,43 @@ export class PdfArchiveStack extends Stack {
           // (new uploads, pending->confirmed) show up immediately.
           cachePolicy: CachePolicy.CACHING_DISABLED,
         }),
+        // Lets the browser upload UI (web/upload.js) call issue-upload-url
+        // without AWS credentials of its own: same-origin request behind the
+        // site's existing Basic Auth, proxied to the Function URL via the OAC
+        // origin above (see docs/upload-ui-design.md decisions 1-2).
+        "/api/upload-url": withBasicAuth({
+          origin: issueUploadUrlOrigin,
+          viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+          // Every other behavior defaults to GET/HEAD-only; this one must
+          // allow POST or CloudFront rejects the request before it ever
+          // reaches issue-upload-url.
+          allowedMethods: AllowedMethods.ALLOW_ALL,
+          cachePolicy: CachePolicy.CACHING_DISABLED,
+          // Forwards the JSON body's Content-Type etc. to the Lambda origin.
+          // Excludes Host specifically because this is a custom origin - a
+          // custom origin must keep receiving its own hostname, not the
+          // viewer's pdf.nemoto.click Host header.
+          originRequestPolicy:
+            OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
+        }),
       },
+    });
+
+    // FunctionUrlOrigin.withOriginAccessControl (used for issueUploadUrlOrigin
+    // above) only grants CloudFront lambda:InvokeFunctionUrl. Since October
+    // 2025, Lambda Function URLs also require lambda:InvokeFunction on every
+    // call (see "Using the AWS_IAM auth type" at
+    // https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html) - without
+    // this second grant, CloudFront's otherwise-correctly-signed requests get
+    // rejected with a generic 403 Forbidden before issue-upload-url's code
+    // ever runs. invokedViaFunctionUrl scopes this strictly to function-URL
+    // invocations, not Lambda's regular Invoke API.
+    new CfnPermission(this, "AllowCloudFrontInvokeFunction", {
+      action: "lambda:InvokeFunction",
+      functionName: issueUploadUrlFn.functionArn,
+      principal: "cloudfront.amazonaws.com",
+      sourceArn: `arn:${Aws.PARTITION}:cloudfront::${Aws.ACCOUNT_ID}:distribution/${distribution.distributionId}`,
+      invokedViaFunctionUrl: true,
     });
 
     new CfnOutput(this, "DistributionDomainName", {
@@ -353,7 +423,15 @@ export class PdfArchiveStack extends Stack {
       // to just the deployed web/ paths (not "/*") so this never touches
       // objects/*, which is deliberately cached for 365 days as immutable.
       distribution,
-      distributionPaths: ["/", "/index.html", "/app.js", "/style.css"],
+      distributionPaths: [
+        "/",
+        "/index.html",
+        "/app.js",
+        "/style.css",
+        "/upload.html",
+        "/upload.js",
+        "/common.js",
+      ],
     });
   }
 }
