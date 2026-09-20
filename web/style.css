@@ -201,6 +201,11 @@ main {
   border-width: 1.5px;
 }
 
+.file-drop.disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .file-drop:hover {
   border-color: var(--accent);
 }

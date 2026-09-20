@@ -7,6 +7,7 @@ const POLL_ATTEMPTS = 30;
 const POLL_INTERVAL_MS = 1000;
 
 const fileInput = document.getElementById("file");
+const fileDrop = document.getElementById("fileDrop");
 const fileDropLabel = document.getElementById("filenameLabel");
 const titleInput = document.getElementById("title");
 const descriptionInput = document.getElementById("description");
@@ -20,6 +21,19 @@ const tagInputWrap = document.getElementById("tagInput");
 const tagInputField = document.getElementById("tagInputField");
 
 let tags = [];
+
+// Called both while a submission is in flight and after a successful one
+// (which leaves the form disabled - see the submit handler below): the
+// upload already captured file/title/tags by value, so editing these
+// wouldn't change what's being/was uploaded, only misleadingly suggest it
+// would. resetForm() is what re-enables everything again.
+function setFieldsDisabled(disabled) {
+  for (const el of [fileInput, titleInput, tagInputField, descriptionInput]) {
+    el.disabled = disabled;
+  }
+  fileDrop.classList.toggle("disabled", disabled);
+  submitBtn.disabled = disabled;
+}
 
 fileInput.addEventListener("change", () => {
   const file = fileInput.files[0];
@@ -211,7 +225,7 @@ function resetForm() {
   tags = [];
   renderTags();
   statusPanel.hidden = true;
-  submitBtn.disabled = false;
+  setFieldsDisabled(false);
 }
 
 function escapeHtml(value) {
@@ -231,7 +245,7 @@ form.addEventListener("submit", async (e) => {
 
   statusPanel.hidden = false;
   resetStatusPanel();
-  submitBtn.disabled = true;
+  setFieldsDisabled(true);
 
   try {
     setStep("issue", "active");
@@ -267,6 +281,6 @@ form.addEventListener("submit", async (e) => {
     console.error(error);
     const activeStep = document.querySelector(".step.active");
     renderError(activeStep ? activeStep.dataset.step : "issue", error.message);
-    submitBtn.disabled = false;
+    setFieldsDisabled(false);
   }
 });
