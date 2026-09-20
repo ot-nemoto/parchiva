@@ -94,11 +94,30 @@ function buildAttributes() {
   return attributes;
 }
 
+// CloudFront's Origin Access Control signs this request with SigV4 before
+// forwarding it to issue-upload-url's Function URL, and Lambda's AWS_IAM auth
+// verifies that signature - which requires the payload hash to be signed
+// (Lambda rejects UNSIGNED-PAYLOAD). CloudFront only signs the hash actually
+// present in this header; it doesn't compute it from the body itself. See
+// https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-lambda.html
+// ("If you use PUT or POST methods with your Lambda function URL...").
+async function sha256Hex(text) {
+  const bytes = new TextEncoder().encode(text);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
 async function issueUploadUrl(title, attributes) {
+  const requestBody = JSON.stringify({ title, attributes });
   const response = await fetch("/api/upload-url", {
     method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ title, attributes }),
+    headers: {
+      "content-type": "application/json",
+      "x-amz-content-sha256": await sha256Hex(requestBody),
+    },
+    body: requestBody,
   });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
