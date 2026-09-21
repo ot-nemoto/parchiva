@@ -7,6 +7,7 @@ import type {
 } from "aws-lambda";
 import { OBJECTS_PREFIX, PDF_CONTENT_TYPE } from "../../cdk/lib/config";
 import { requireEnv } from "../common/env";
+import { HttpError, jsonResponse, toErrorResponse } from "../common/http";
 import { type ManifestEntry, updateManifest } from "../common/manifest";
 
 const DATA_BUCKET_NAME = requireEnv("DATA_BUCKET_NAME");
@@ -21,17 +22,10 @@ interface UploadRequest {
   attributes: Record<string, unknown>;
 }
 
-class ValidationError extends Error {}
-
-function jsonResponse(
-  statusCode: number,
-  body: unknown,
-): APIGatewayProxyResultV2 {
-  return {
-    statusCode,
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  };
+class ValidationError extends HttpError {
+  constructor(message: string) {
+    super(400, message);
+  }
 }
 
 function parseRequestBody(event: APIGatewayProxyEventV2): UploadRequest {
@@ -82,11 +76,7 @@ export const handler = async (
   try {
     return await handleRequest(event);
   } catch (error) {
-    if (error instanceof ValidationError) {
-      return jsonResponse(400, { message: error.message });
-    }
-    console.error(error);
-    return jsonResponse(500, { message: "internal server error" });
+    return toErrorResponse(error);
   }
 };
 

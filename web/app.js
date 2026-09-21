@@ -1,4 +1,6 @@
-import { buildPdfViewerUrl, toDownloadFilename } from "./common.js";
+import { buildPdfViewerUrl, postJson, toDownloadFilename } from "./common.js";
+
+const EMPTY_MESSAGE = "登録されているPDFはまだありません。";
 
 const ATTRIBUTE_LABELS = {
   category: "カテゴリ",
@@ -32,12 +34,17 @@ async function main() {
   }
 
   if (items.length === 0) {
-    showStatus(status, "登録されているPDFはまだありません。");
+    showStatus(status, EMPTY_MESSAGE);
     return;
   }
 
+  const onItemRemoved = () => {
+    if (list.children.length === 0) {
+      showStatus(status, EMPTY_MESSAGE);
+    }
+  };
   for (const item of items.sort(byCreatedAtDesc)) {
-    list.appendChild(renderItem(item));
+    list.appendChild(renderItem(item, onItemRemoved));
   }
 }
 
@@ -52,7 +59,7 @@ function parsedTimeOrOldest(dateString) {
   return Number.isNaN(time) ? -Infinity : time;
 }
 
-function renderItem(item) {
+function renderItem(item, onRemoved) {
   const li = document.createElement("li");
   li.className = "item";
 
@@ -83,9 +90,55 @@ function renderItem(item) {
   viewerLink.textContent = "別画面で開く";
   actions.appendChild(viewerLink);
 
+  // Kept at the far end of the row (see .item-delete) so it isn't easy to hit
+  // by accident next to the links.
+  const deleteButton = document.createElement("button");
+  deleteButton.type = "button";
+  deleteButton.className = "item-delete";
+  deleteButton.textContent = "削除";
+  actions.appendChild(deleteButton);
+
   li.appendChild(actions);
 
+  const deleteError = document.createElement("p");
+  deleteError.className = "item-error";
+  deleteError.hidden = true;
+  li.appendChild(deleteError);
+
+  deleteButton.addEventListener("click", () => {
+    deleteItem(item, { li, deleteButton, deleteError, onRemoved });
+  });
+
   return li;
+}
+
+async function deleteItem(item, { li, deleteButton, deleteError, onRemoved }) {
+  const confirmed = window.confirm(
+    `「${item.title}」を削除します。この操作は取り消せません。よろしいですか？`,
+  );
+  if (!confirmed) return;
+
+  deleteButton.disabled = true;
+  deleteButton.textContent = "削除中…";
+  deleteError.hidden = true;
+  try {
+    const { ok, status, body } = await postJson("/api/delete-pdf", {
+      id: item.id,
+    });
+    // 404 means it's already gone (e.g. an earlier attempt finished after its
+    // response was lost), which is the state we wanted anyway.
+    if (!ok && status !== 404) {
+      throw new Error(body.message || `HTTP ${status}`);
+    }
+    li.remove();
+    onRemoved();
+  } catch (error) {
+    console.error(error);
+    deleteError.textContent = `削除に失敗しました(${error.message})。もう一度お試しください。`;
+    deleteError.hidden = false;
+    deleteButton.disabled = false;
+    deleteButton.textContent = "削除";
+  }
 }
 
 function renderAttributes(item) {
