@@ -18,6 +18,7 @@ import {
   FunctionCode,
   FunctionEventType,
   FunctionRuntime,
+  type IOrigin,
   OriginRequestPolicy,
   ResponseHeadersPolicy,
   ViewerProtocolPolicy,
@@ -26,7 +27,12 @@ import {
   FunctionUrlOrigin,
   S3BucketOrigin,
 } from "aws-cdk-lib/aws-cloudfront-origins";
-import { CfnPermission, FunctionUrlAuthType } from "aws-cdk-lib/aws-lambda";
+import { PolicyStatement } from "aws-cdk-lib/aws-iam";
+import {
+  CfnPermission,
+  FunctionUrlAuthType,
+  type IFunction,
+} from "aws-cdk-lib/aws-lambda";
 import { SqsDestination } from "aws-cdk-lib/aws-lambda-destinations";
 import { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
 import {
@@ -39,6 +45,7 @@ import {
 import { BucketDeployment, Source } from "aws-cdk-lib/aws-s3-deployment";
 import { LambdaDestination } from "aws-cdk-lib/aws-s3-notifications";
 import { Queue } from "aws-cdk-lib/aws-sqs";
+import { StringParameter } from "aws-cdk-lib/aws-ssm";
 import {
   AwsCustomResource,
   AwsCustomResourcePolicy,
@@ -46,6 +53,7 @@ import {
 } from "aws-cdk-lib/custom-resources";
 import type { Construct } from "constructs";
 import {
+  DISTRIBUTION_ID_PARAMETER_NAME,
   MANIFEST_KEY,
   NAMING_PREFIX,
   OBJECTS_PREFIX,
@@ -150,6 +158,50 @@ export class PdfArchiveStack extends Stack {
       authType: FunctionUrlAuthType.AWS_IAM,
     });
 
+    // Deletes a confirmed PDF (S3 object, CloudFront cache, manifest entry -
+    // see docs/delete-pdf-design.md). Kept separate from issue-upload-url so
+    // the delete permission lives on this one function only.
+    const deletePdfFn = new NodejsFunction(this, "DeletePdfFunction", {
+      functionName: `${NAMING_PREFIX}-delete-pdf`,
+      entry: join(__dirname, "../../lambda/delete-pdf/index.ts"),
+      handler: "handler",
+      timeout: Duration.seconds(15),
+      memorySize: 256,
+      environment: {
+        DATA_BUCKET_NAME: dataBucket.bucketName,
+        DISTRIBUTION_ID_PARAMETER_NAME,
+      },
+    });
+    // Delete only under objects/ - never manifest.json (grantRead+grantPut, as
+    // for the other functions, since it only rewrites the manifest).
+    dataBucket.grantRead(deletePdfFn, MANIFEST_KEY);
+    dataBucket.grantPut(deletePdfFn, MANIFEST_KEY);
+    dataBucket.grantDelete(deletePdfFn, `${OBJECTS_PREFIX}*`);
+    // Neither resource below may reference the distribution: this function is
+    // the origin of the distribution's /api/delete-pdf behavior, and CDK makes
+    // every function depend on its role's policy, so a distribution-ID
+    // reference here would be circular (docs/delete-pdf-design.md decision 3).
+    // distribution/* is scoped to this account; it has a single distribution.
+    deletePdfFn.addToRolePolicy(
+      new PolicyStatement({
+        actions: ["cloudfront:CreateInvalidation"],
+        resources: [
+          `arn:${Aws.PARTITION}:cloudfront::${this.account}:distribution/*`,
+        ],
+      }),
+    );
+    deletePdfFn.addToRolePolicy(
+      new PolicyStatement({
+        actions: ["ssm:GetParameter"],
+        resources: [
+          `arn:${Aws.PARTITION}:ssm:${this.region}:${this.account}:parameter${DISTRIBUTION_ID_PARAMETER_NAME}`,
+        ],
+      }),
+    );
+    const deletePdfFunctionUrl = deletePdfFn.addFunctionUrl({
+      authType: FunctionUrlAuthType.AWS_IAM,
+    });
+
     const updateManifestDlq = new Queue(this, "UpdateManifestDlq", {
       enforceSSL: true,
     });
@@ -213,6 +265,8 @@ export class PdfArchiveStack extends Stack {
     const issueUploadUrlOrigin = FunctionUrlOrigin.withOriginAccessControl(
       issueUploadUrlFunctionUrl,
     );
+    const deletePdfOrigin =
+      FunctionUrlOrigin.withOriginAccessControl(deletePdfFunctionUrl);
 
     const webCachePolicy = new CachePolicy(this, "WebCachePolicy", {
       cachePolicyName: `${NAMING_PREFIX}-web`,
@@ -336,6 +390,24 @@ export class PdfArchiveStack extends Stack {
       ],
     });
 
+    // A same-origin JSON POST API backed by a Lambda Function URL behind the
+    // site's Basic Auth (used by /api/upload-url and /api/delete-pdf).
+    const apiBehavior = (origin: IOrigin): BehaviorOptions =>
+      withBasicAuth({
+        origin,
+        viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+        // Every other behavior defaults to GET/HEAD-only; these must allow
+        // POST or CloudFront rejects the request before it ever reaches the
+        // Lambda.
+        allowedMethods: AllowedMethods.ALLOW_ALL,
+        cachePolicy: CachePolicy.CACHING_DISABLED,
+        // Forwards the JSON body's Content-Type etc. to the Lambda origin.
+        // Excludes Host specifically because this is a custom origin - a
+        // custom origin must keep receiving its own hostname, not the
+        // viewer's pdf.nemoto.click Host header.
+        originRequestPolicy: OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
+      });
+
     const distribution = new Distribution(this, "Distribution", {
       comment: `${NAMING_PREFIX} (${SUBDOMAIN})`,
       domainNames: [SUBDOMAIN],
@@ -375,39 +447,46 @@ export class PdfArchiveStack extends Stack {
         // without AWS credentials of its own: same-origin request behind the
         // site's existing Basic Auth, proxied to the Function URL via the OAC
         // origin above (see docs/upload-ui-design.md decisions 1-2).
-        "/api/upload-url": withBasicAuth({
-          origin: issueUploadUrlOrigin,
-          viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
-          // Every other behavior defaults to GET/HEAD-only; this one must
-          // allow POST or CloudFront rejects the request before it ever
-          // reaches issue-upload-url.
-          allowedMethods: AllowedMethods.ALLOW_ALL,
-          cachePolicy: CachePolicy.CACHING_DISABLED,
-          // Forwards the JSON body's Content-Type etc. to the Lambda origin.
-          // Excludes Host specifically because this is a custom origin - a
-          // custom origin must keep receiving its own hostname, not the
-          // viewer's pdf.nemoto.click Host header.
-          originRequestPolicy:
-            OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
-        }),
+        "/api/upload-url": apiBehavior(issueUploadUrlOrigin),
+        // Lets the browser list UI (web/app.js) delete a PDF - same pattern as
+        // /api/upload-url (see docs/delete-pdf-design.md decision 1).
+        "/api/delete-pdf": apiBehavior(deletePdfOrigin),
       },
     });
 
-    // FunctionUrlOrigin.withOriginAccessControl (used for issueUploadUrlOrigin
+    // FunctionUrlOrigin.withOriginAccessControl (used for the Lambda origins
     // above) only grants CloudFront lambda:InvokeFunctionUrl. Since October
     // 2025, Lambda Function URLs also require lambda:InvokeFunction on every
     // call (see "Using the AWS_IAM auth type" at
     // https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html) - without
     // this second grant, CloudFront's otherwise-correctly-signed requests get
-    // rejected with a generic 403 Forbidden before issue-upload-url's code
-    // ever runs. invokedViaFunctionUrl scopes this strictly to function-URL
+    // rejected with a generic 403 Forbidden before the function's code ever
+    // runs. invokedViaFunctionUrl scopes this strictly to function-URL
     // invocations, not Lambda's regular Invoke API.
-    new CfnPermission(this, "AllowCloudFrontInvokeFunction", {
-      action: "lambda:InvokeFunction",
-      functionName: issueUploadUrlFn.functionArn,
-      principal: "cloudfront.amazonaws.com",
-      sourceArn: `arn:${Aws.PARTITION}:cloudfront::${Aws.ACCOUNT_ID}:distribution/${distribution.distributionId}`,
-      invokedViaFunctionUrl: true,
+    const allowCloudFrontInvokeFunction = (id: string, fn: IFunction) =>
+      new CfnPermission(this, id, {
+        action: "lambda:InvokeFunction",
+        functionName: fn.functionArn,
+        principal: "cloudfront.amazonaws.com",
+        sourceArn: `arn:${Aws.PARTITION}:cloudfront::${Aws.ACCOUNT_ID}:distribution/${distribution.distributionId}`,
+        invokedViaFunctionUrl: true,
+      });
+    allowCloudFrontInvokeFunction(
+      "AllowCloudFrontInvokeFunction",
+      issueUploadUrlFn,
+    );
+    allowCloudFrontInvokeFunction(
+      "AllowCloudFrontInvokeDeletePdfFunction",
+      deletePdfFn,
+    );
+
+    // delete-pdf reads this at runtime (see DISTRIBUTION_ID_PARAMETER_NAME in
+    // config.ts for why it can't be passed in directly).
+    new StringParameter(this, "DistributionIdParameter", {
+      parameterName: DISTRIBUTION_ID_PARAMETER_NAME,
+      stringValue: distribution.distributionId,
+      description:
+        "CloudFront distribution ID, read by delete-pdf to invalidate cached PDFs.",
     });
 
     new CfnOutput(this, "DistributionDomainName", {

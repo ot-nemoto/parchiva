@@ -30,9 +30,9 @@ flowchart LR
 
     Browser -- "POST {id}" --> DeleteApi
     DeleteApi -- "OAC(SigV4)" --> DeleteFn
-    DeleteFn -- "① DeleteObject(entry.key)" --> DataBucket
+    DeleteFn -- "① DeleteObject(objects/{id}.pdf)" --> DataBucket
     DeleteFn -- "distribution IDを取得" --> Ssm
-    DeleteFn -- "② CreateInvalidation(/entry.key)" --> ObjectsPath
+    DeleteFn -- "② CreateInvalidation(/objects/{id}.pdf)" --> ObjectsPath
     DeleteFn -- "③ manifest.jsonからエントリ削除" --> DataBucket
 
     classDef new fill:#dcf0e8,stroke:#0e7d5f,color:#075c45;
@@ -81,7 +81,7 @@ flowchart LR
 
 `objects/*`は365日の長期キャッシュ(immutable想定)のため、S3から削除してもエッジにキャッシュされたPDFがしばらく配信され続ける可能性がある。
 
-- **案A(採用)**: 削除の度に、削除したオブジェクトのパス(`/{entry.key}`、つまり`/objects/{id}.pdf`)の1パスをinvalidationする。パスはS3削除と同じ検証済みの`entry.key`から作る(idから組み立てると、手編集で`key`が`objects/{id}.pdf`と異なるエントリの場合に、削除したオブジェクトとは別のパスをinvalidationしてしまい、キャッシュが残る)。CloudFrontのinvalidationは月1,000パスまで無料(以降$0.005/パス、アカウント全体で合算)で、`BucketDeployment`が1デプロイあたり使う数パスを含めても実質無料
+- **案A(採用)**: 削除の度に、削除したオブジェクトのパス(`/objects/{id}.pdf`)の1パスをinvalidationする。S3削除と同じキーを使う(決定事項4)。CloudFrontのinvalidationは月1,000パスまで無料(以降$0.005/パス、アカウント全体で合算)で、`BucketDeployment`が1デプロイあたり使う数パスを含めても実質無料
 - 案B: invalidationしない(キャッシュが切れるまで残ることを許容する)
 - 案C: S3の`ObjectRemoved`イベントで別Lambdaを起動してinvalidationする
 - **採用理由**: 案Bでは、冒頭の「共有したPDFへのアクセスを後から止めたい」という削除の目的が果たせない。案Cは手動でのS3削除にも効く利点があるが、非同期のため失敗が見えにくく(DLQ等が要る)、構成要素が増える。案Aは削除の失敗として呼び出し元に返せる
@@ -89,7 +89,7 @@ flowchart LR
 
 **CDK上の循環依存の回避**(実装時の注意): `delete-pdf`は`/api/delete-pdf`ビヘイビアのオリジンなので、Lambdaがdistribution IDを環境変数やIAMポリシーで直接参照すると、CloudFormationで`Function → Distribution → Function URL(オリジン) → Function`の循環依存になる(CDKは関数に`DependsOn: <ロールのDefaultPolicy>`を付けるため、IAMポリシーが参照する場合も同様)。以下で回避する:
 
-- distribution IDは`ssm.StringParameter`(パラメータ名は固定文字列。値に`distribution.distributionId`を入れる)に保存し、Lambdaは実行時にパラメータ名(環境変数で渡す)から取得して、以降はメモリにキャッシュする
+- distribution IDは`ssm.StringParameter`(パラメータ名は固定文字列。値に`distribution.distributionId`を入れる)に保存し、Lambdaは実行時にパラメータ名(環境変数で渡す)から取得する。削除は頻度が低いため、キャッシュせず呼び出しの度に取得する(キャッシュすると、distributionが再作成された場合にウォームなLambdaが古いIDを使い続け、invalidationが失敗し続ける)
 - `cloudfront:CreateInvalidation`のリソースは、distribution IDを参照しないよう`arn:aws:cloudfront::{account}:distribution/*`(同一アカウント内)とする。現状このアカウントのディストリビューションは1つのみ
 - `ssm:GetParameter`は当該パラメータのARN(名前から組み立てる)のみに絞る
 
@@ -104,7 +104,7 @@ flowchart LR
 | CloudFront | `cloudfront:CreateInvalidation`(決定事項3の通り同一アカウントの`distribution/*`) |
 | SSM | `ssm:GetParameter`(distribution IDのパラメータのみ) |
 
-- 削除対象のキー(S3削除・invalidationの両方)は、リクエストで受け取ったidから組み立てず`manifest.json`のエントリの`key`を使う。ただし`manifest.json`は手編集され得る([README](../README.md)「登録済みのタイトル・属性を修正したい」)ため、`key`が`objects/`で始まることを確認してから削除する(IAMも`objects/*`に絞ってあるので二重の防御)
+- 削除対象のキー(S3削除・invalidationの両方)は`objects/{id}.pdf`とし、`manifest.json`のエントリの`key`がこれと一致することを確認してから削除する。`issue-upload-url`は常にこの形式でキーを作るが、`manifest.json`は手編集され得る([README](../README.md)「登録済みのタイトル・属性を修正したい」)。`key`が食い違っていると、`entry.key`を信用すれば別のPDFのオブジェクトを削除・invalidationしてしまうため、推測せず409で拒否する(`manifest.json`を手で直す。IAMも`objects/*`に絞ってあるので二重の防御)
 - CDKのテストで「`manifest.json`に対する`DeleteObject`が付与されていない」ことを確認する(`cleanup-pending`が`DeleteObject`を持たないことを確認している既存テストと同様)
 
 ### 5. リクエスト/レスポンス仕様と、認可・CSRF対策
@@ -117,7 +117,7 @@ flowchart LR
 | 400 | idの形式が不正(32桁hexでない)、JSONが不正 |
 | 404 | `manifest.json`に該当idが無い(削除済み) |
 | 405 | POST以外のメソッド(`OPTIONS`を含む。CORSヘッダーは付けない) |
-| 409 | 該当エントリが`pending`(アップロード中の可能性。決定事項2) |
+| 409 | 該当エントリが`pending`(アップロード中の可能性。決定事項2)、または`key`が`objects/{id}.pdf`と一致しない(決定事項4) |
 | 415 | `content-type`が`application/json`でない |
 | 500 | S3/CloudFront/`manifest.json`更新のいずれかが失敗(再実行可能) |
 
@@ -139,7 +139,7 @@ DataBucketのS3バージョニングは有効にしない。バージョニン�
 
 ## テスト方針
 
-- `lambda/delete-pdf/handler.ts`に`createHandler(...)`(S3・CloudFront・SSM等を引数で受け取る)、`index.ts`に配線を置き(`cleanup-pending`と同じ構成)、`handler.test.ts`で各ステップの失敗と再実行、404、`pending`の拒否(409)、並行削除(③でエントリが既に無い場合)、`key`が`objects/{id}.pdf`と異なるエントリ、不正なid・`content-type`(パラメータ付きを含む)・メソッド(`OPTIONS`を含む)を、偽クライアントで検証する
+- `lambda/delete-pdf/handler.ts`に`createHandler(...)`(S3・CloudFront・SSM等を引数で受け取る)、`index.ts`に配線を置き(`cleanup-pending`と同じ構成)、`handler.test.ts`で各ステップの失敗と再実行、404、`pending`の拒否(409)、並行削除(③でエントリが既に無い場合)、`key`が`objects/{id}.pdf`と一致しないエントリ(409)、不正なid・`content-type`(パラメータ付きを含む)・メソッド(`OPTIONS`を含む)を、偽クライアントで検証する
 - `cdk/test/pdf-archive-stack.test.ts`に、`/api/delete-pdf`ビヘイビア(Basic Auth・POST許可)、OAC、`lambda:InvokeFunction`/`lambda:InvokeFunctionUrl`の付与、権限の最小性(決定事項4)を追加する。OACの総数を数えている既存テストは4に更新する(OACはFunction URLオリジンごとに作られる)
 - 実機確認: 実際に1件アップロード→削除し、①一覧から消える、②`objects/{id}.pdf`が404/403になる(CDNキャッシュ含む)、③`manifest.json`から消える、を確認する
 

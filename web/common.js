@@ -1,4 +1,4 @@
-// Shared between app.js (listing) and upload.js (upload form) - mirrors the
+// Shared between app.js (list/delete) and upload.js (upload form) - mirrors the
 // lambda/common/ convention on the server side. A native ES module (imported
 // by each page's own script), not a bundled/built one.
 
@@ -30,4 +30,39 @@ export function toDownloadFilename(title) {
     .replace(/\s+/g, " ")
     .trim();
   return `${sanitized || "document"}.pdf`;
+}
+
+// CloudFront's Origin Access Control signs each request with SigV4 before
+// forwarding it to a Lambda Function URL, and Lambda's AWS_IAM auth verifies
+// that signature - which requires the payload hash to be signed (Lambda
+// rejects UNSIGNED-PAYLOAD). CloudFront only signs the hash actually present
+// in the x-amz-content-sha256 header; it doesn't compute it from the body
+// itself. See
+// https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-lambda.html
+// ("If you use PUT or POST methods with your Lambda function URL...").
+async function sha256Hex(text) {
+  const bytes = new TextEncoder().encode(text);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+/**
+ * POSTs JSON to a same-origin /api/* endpoint (a Lambda Function URL behind
+ * CloudFront OAC). Resolves with { ok, status, body } - `body` is the parsed
+ * JSON response, or {} if it wasn't JSON; rejects only on a network error.
+ */
+export async function postJson(path, payload) {
+  const requestBody = JSON.stringify(payload);
+  const response = await fetch(path, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-amz-content-sha256": await sha256Hex(requestBody),
+    },
+    body: requestBody,
+  });
+  const body = await response.json().catch(() => ({}));
+  return { ok: response.ok, status: response.status, body };
 }

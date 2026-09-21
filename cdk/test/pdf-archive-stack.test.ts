@@ -5,7 +5,15 @@ import { Match, Template } from "aws-cdk-lib/assertions";
 import { Certificate } from "aws-cdk-lib/aws-certificatemanager";
 import { PdfArchiveStack } from "../lib/pdf-archive-stack";
 
+// Synthesizing bundles every Lambda (esbuild), taking ~10s each time, and these
+// tests only ever read the resulting template, so it's built once and shared.
+let cachedTemplate: Template | undefined;
 function synthTemplate(): Template {
+  cachedTemplate ??= buildTemplate();
+  return cachedTemplate;
+}
+
+function buildTemplate(): Template {
   const app = new App();
   const certStack = new Stack(app, "CertStack", {
     env: { account: "123456789012", region: "us-east-1" },
@@ -417,115 +425,222 @@ test("objects/* allows OPTIONS and answers preflight itself, so a non-simple cro
   );
 });
 
-test("/api/upload-url proxies to issue-upload-url's Function URL via OAC, with Basic Auth and POST allowed", () => {
+type CacheBehavior = {
+  PathPattern: string;
+  AllowedMethods: string[];
+  TargetOriginId: string;
+  FunctionAssociations?: Array<{
+    EventType: string;
+    FunctionARN: { "Fn::GetAtt": string[] };
+  }>;
+};
+
+// The JSON POST APIs, each backed by its own Lambda Function URL behind OAC.
+const API_ENDPOINTS = [
+  { path: "/api/upload-url", functionLogicalId: "IssueUploadUrlFunction" },
+  { path: "/api/delete-pdf", functionLogicalId: "DeletePdfFunction" },
+];
+
+for (const { path, functionLogicalId } of API_ENDPOINTS) {
+  test(`${path} proxies to ${functionLogicalId}'s Function URL via OAC, with Basic Auth and POST allowed`, () => {
+    const template = synthTemplate();
+
+    const [distribution] = Object.values(
+      template.findResources("AWS::CloudFront::Distribution"),
+    );
+    const config = distribution.Properties.DistributionConfig;
+    const behavior: CacheBehavior | undefined = config.CacheBehaviors.find(
+      (b: CacheBehavior) => b.PathPattern === path,
+    );
+
+    assert.ok(behavior, `expected a ${path} cache behavior`);
+    assert.ok(
+      hasBasicAuthAssociation(behavior),
+      `${path} must require the same site-wide Basic Auth`,
+    );
+    assert.ok(
+      behavior.AllowedMethods.includes("POST"),
+      `${path} must allow POST - every other behavior defaults to GET/HEAD only`,
+    );
+
+    // The origin it points to must be a Lambda Function URL origin protected by
+    // an Origin Access Control (not a plain public custom origin).
+    const origin = config.Origins.find(
+      (o: { Id: string }) => o.Id === behavior.TargetOriginId,
+    );
+    assert.ok(origin.CustomOriginConfig, "expected a custom (non-S3) origin");
+    assert.ok(
+      origin.OriginAccessControlId,
+      "expected the Lambda Function URL origin to use an Origin Access Control",
+    );
+    assert.match(
+      JSON.stringify(origin.DomainName),
+      new RegExp(`${functionLogicalId}FunctionUrl`),
+      "the origin must be this function's own Function URL",
+    );
+  });
+
+  test(`CloudFront is granted lambda:InvokeFunctionUrl and (required since Oct 2025) plain lambda:InvokeFunction on ${functionLogicalId}, scoped to this distribution`, () => {
+    const template = synthTemplate();
+
+    const [distributionId] = Object.keys(
+      template.findResources("AWS::CloudFront::Distribution"),
+    );
+
+    for (const action of [
+      "lambda:InvokeFunctionUrl",
+      "lambda:InvokeFunction",
+    ]) {
+      const permissions = Object.values(
+        template.findResources("AWS::Lambda::Permission", {
+          Properties: Match.objectLike({
+            Action: action,
+            Principal: "cloudfront.amazonaws.com",
+          }),
+        }),
+      ).filter((permission) =>
+        JSON.stringify(permission.Properties.FunctionName).includes(
+          functionLogicalId,
+        ),
+      );
+
+      assert.equal(
+        permissions.length,
+        1,
+        `expected exactly one ${action} permission for CloudFront on ${functionLogicalId} - without both, Lambda rejects otherwise-correctly-OAC-signed requests with a generic 403 Forbidden before the handler ever runs`,
+      );
+      const [permission] = permissions;
+      assert.match(
+        JSON.stringify(permission.Properties.SourceArn),
+        new RegExp(distributionId),
+        "the permission must be scoped to this specific distribution, not any distribution",
+      );
+      if (action === "lambda:InvokeFunction") {
+        assert.equal(
+          permission.Properties.InvokedViaFunctionUrl,
+          true,
+          "must be scoped to function-URL invocations only, not Lambda's regular Invoke API",
+        );
+      }
+    }
+  });
+}
+
+test("both Function URLs keep AWS_IAM auth (required for OAC's SigV4 signing)", () => {
   const template = synthTemplate();
 
-  const [distribution] = Object.values(
-    template.findResources("AWS::CloudFront::Distribution"),
-  );
-  const config = distribution.Properties.DistributionConfig;
-  const uploadBehavior = config.CacheBehaviors.find(
-    (b: { PathPattern: string }) => b.PathPattern === "/api/upload-url",
-  );
+  const urls = Object.values(template.findResources("AWS::Lambda::Url"));
+  assert.equal(urls.length, 2, "issue-upload-url and delete-pdf only");
+  for (const url of urls) {
+    assert.equal(url.Properties.AuthType, "AWS_IAM");
+  }
+});
 
-  assert.ok(uploadBehavior, "expected an /api/upload-url cache behavior");
-  assert.ok(
-    hasBasicAuthAssociation(uploadBehavior),
-    "/api/upload-url must require the same site-wide Basic Auth",
-  );
-  assert.ok(
-    uploadBehavior.AllowedMethods.includes("POST"),
-    "/api/upload-url must allow POST - every other behavior defaults to GET/HEAD only",
-  );
-
-  // The origin it points to must be a Lambda Function URL origin protected by
-  // an Origin Access Control (not a plain public custom origin).
-  const origin = config.Origins.find(
-    (o: { Id: string }) => o.Id === uploadBehavior.TargetOriginId,
-  );
-  assert.ok(origin.CustomOriginConfig, "expected a custom (non-S3) origin");
-  assert.ok(
-    origin.OriginAccessControlId,
-    "expected the Lambda Function URL origin to use an Origin Access Control",
-  );
+test("only the 4 CloudFront origins that need it use OAC: 2 S3 buckets + 2 Lambda Function URLs", () => {
+  const template = synthTemplate();
 
   assert.equal(
     Object.keys(template.findResources("AWS::CloudFront::OriginAccessControl"))
       .length,
-    3,
-    "expected 3 OACs total: WebBucket, DataBucket, and issue-upload-url's Function URL",
+    4,
   );
 });
 
-test("CloudFront (via OAC) is granted lambda:InvokeFunctionUrl on issue-upload-url, scoped to this distribution", () => {
+function policyStatements(
+  policy: Record<string, unknown>,
+): Array<{ Action: string | string[]; Resource: unknown }> {
+  const { PolicyDocument } = policy.Properties as {
+    PolicyDocument: {
+      Statement: Array<{ Action: string | string[]; Resource: unknown }>;
+    };
+  };
+  return PolicyDocument.Statement;
+}
+
+function grantsAction(
+  statement: { Action: string | string[] },
+  pattern: RegExp,
+): boolean {
+  return [statement.Action].flat().some((action) => pattern.test(action));
+}
+
+test("delete-pdf may delete only under objects/ (never manifest.json), and no other function can delete from DataBucket", () => {
   const template = synthTemplate();
 
-  const [distributionId] = Object.keys(
-    template.findResources("AWS::CloudFront::Distribution"),
-  );
+  const policies = Object.entries(template.findResources("AWS::IAM::Policy"));
+  const [, deletePolicy] =
+    policies.find(([id]) => id.startsWith("DeletePdfFunction")) ?? [];
+  assert.ok(deletePolicy, "expected delete-pdf's IAM policy");
 
-  const permissions = template.findResources("AWS::Lambda::Permission", {
-    Properties: Match.objectLike({
-      Action: "lambda:InvokeFunctionUrl",
-      Principal: "cloudfront.amazonaws.com",
-    }),
-  });
-  const [permission] = Object.values(permissions);
-  assert.ok(
-    permission,
-    "expected a Lambda permission granting CloudFront invocation of the Function URL",
+  const deleteStatements = policyStatements(deletePolicy).filter((statement) =>
+    grantsAction(statement, /^s3:DeleteObject/),
   );
-  assert.match(
-    JSON.stringify(permission.Properties.FunctionName),
-    /IssueUploadUrlFunction/,
-  );
-  assert.match(
-    JSON.stringify(permission.Properties.SourceArn),
-    new RegExp(distributionId),
-    "the permission must be scoped to this specific distribution, not any distribution",
-  );
+  assert.equal(deleteStatements.length, 1);
+  const deleteResource = JSON.stringify(deleteStatements[0].Resource);
+  assert.match(deleteResource, /\/objects\/\*/);
+  assert.doesNotMatch(deleteResource, /manifest\.json/);
+
+  // Every other policy that grants DeleteObject must not touch DataBucket
+  // (e.g. the WebBucket auto-delete custom resource legitimately can).
+  for (const [id, policy] of policies) {
+    if (id.startsWith("DeletePdfFunction")) continue;
+    for (const statement of policyStatements(policy)) {
+      if (grantsAction(statement, /^s3:DeleteObject/)) {
+        assert.doesNotMatch(
+          JSON.stringify(statement.Resource),
+          /DataBucket/,
+          `${id} must not be able to delete from DataBucket`,
+        );
+      }
+    }
+  }
 });
 
-test("CloudFront is also granted plain lambda:InvokeFunction on issue-upload-url (required alongside InvokeFunctionUrl since Oct 2025)", () => {
+test("delete-pdf never references the distribution (that would make the stack circular), reading its id from an SSM parameter instead", () => {
   const template = synthTemplate();
 
-  const [distributionId] = Object.keys(
-    template.findResources("AWS::CloudFront::Distribution"),
+  const functions = Object.entries(
+    template.findResources("AWS::Lambda::Function"),
+  );
+  const [, deleteFunction] =
+    functions.find(([id]) => id.startsWith("DeletePdfFunction")) ?? [];
+  assert.ok(deleteFunction, "expected the delete-pdf function");
+  const policies = Object.entries(template.findResources("AWS::IAM::Policy"));
+  const [, deletePolicy] =
+    policies.find(([id]) => id.startsWith("DeletePdfFunction")) ?? [];
+  assert.ok(deletePolicy);
+
+  assert.doesNotMatch(
+    JSON.stringify([deleteFunction, deletePolicy]),
+    /"Ref":"Distribution/,
+    "no Ref to the distribution from the function or its policy",
   );
 
-  const permissions = template.findResources("AWS::Lambda::Permission", {
-    Properties: Match.objectLike({
-      Action: "lambda:InvokeFunction",
-      Principal: "cloudfront.amazonaws.com",
-    }),
-  });
-  const [permission] = Object.values(permissions);
-  assert.ok(
-    permission,
-    "expected a second Lambda permission granting plain InvokeFunction - without it, Lambda rejects otherwise-correctly-OAC-signed requests with a generic 403 Forbidden before the handler ever runs",
-  );
-  assert.match(
-    JSON.stringify(permission.Properties.FunctionName),
-    /IssueUploadUrlFunction/,
-  );
-  assert.equal(
-    permission.Properties.InvokedViaFunctionUrl,
-    true,
-    "must be scoped to function-URL invocations only, not Lambda's regular Invoke API",
-  );
-  assert.match(
-    JSON.stringify(permission.Properties.SourceArn),
-    new RegExp(distributionId),
-    "the permission must be scoped to this specific distribution, not any distribution",
-  );
-});
-
-test("issue-upload-url's Function URL keeps AWS_IAM auth (required for OAC's SigV4 signing)", () => {
-  const template = synthTemplate();
-
+  const parameterName =
+    deleteFunction.Properties.Environment.Variables
+      .DISTRIBUTION_ID_PARAMETER_NAME;
+  assert.equal(parameterName, "/pdf-archive/distribution-id");
   template.hasResourceProperties(
-    "AWS::Lambda::Url",
-    Match.objectLike({ AuthType: "AWS_IAM" }),
+    "AWS::SSM::Parameter",
+    Match.objectLike({
+      Name: parameterName,
+      Value: Match.objectLike({ Ref: Match.stringLikeRegexp("^Distribution") }),
+    }),
+  );
+
+  // It may invalidate CloudFront and read exactly that one parameter.
+  const statements = policyStatements(deletePolicy);
+  const invalidation = statements.filter((statement) =>
+    grantsAction(statement, /^cloudfront:CreateInvalidation$/),
+  );
+  assert.equal(invalidation.length, 1);
+  const ssm = statements.filter((statement) =>
+    grantsAction(statement, /^ssm:GetParameter$/),
+  );
+  assert.equal(ssm.length, 1);
+  assert.match(
+    JSON.stringify(ssm[0].Resource),
+    /parameter\/pdf-archive\/distribution-id/,
   );
 });
 
