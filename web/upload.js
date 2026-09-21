@@ -1,4 +1,10 @@
-import { buildPdfViewerUrl, postJson, toDownloadFilename } from "./common.js";
+import {
+  buildPdfViewerUrl,
+  MAX_DESCRIPTION_LENGTH,
+  postJson,
+  toDownloadFilename,
+} from "./common.js";
+import { createTagInput } from "./tag-input.js";
 
 // Matches scripts/upload.sh's POLL_ATTEMPTS/POLL_INTERVAL_SECONDS (see
 // docs/upload-script-design.md) so the browser and CLI give confirmed/pending
@@ -17,10 +23,9 @@ const statusPanel = document.getElementById("statusPanel");
 const resultArea = document.getElementById("resultArea");
 const progressTrack = document.getElementById("progressTrack");
 const progressFill = document.getElementById("progressFill");
-const tagInputWrap = document.getElementById("tagInput");
-const tagInputField = document.getElementById("tagInputField");
 
-let tags = [];
+const tagInput = createTagInput(document.getElementById("tagInputField"));
+descriptionInput.maxLength = MAX_DESCRIPTION_LENGTH;
 
 // Called both while a submission is in flight and after a successful one
 // (which leaves the form disabled - see the submit handler below): the
@@ -28,9 +33,10 @@ let tags = [];
 // wouldn't change what's being/was uploaded, only misleadingly suggest it
 // would. resetForm() is what re-enables everything again.
 function setFieldsDisabled(disabled) {
-  for (const el of [fileInput, titleInput, tagInputField, descriptionInput]) {
+  for (const el of [fileInput, titleInput, descriptionInput]) {
     el.disabled = disabled;
   }
+  tagInput.setDisabled(disabled);
   fileDrop.classList.toggle("disabled", disabled);
   submitBtn.disabled = disabled;
 }
@@ -39,52 +45,6 @@ fileInput.addEventListener("change", () => {
   const file = fileInput.files[0];
   fileDropLabel.textContent = file ? file.name : "PDFファイルを選択…";
   fileDropLabel.classList.toggle("chosen", Boolean(file));
-});
-
-function renderTags() {
-  tagInputWrap.querySelectorAll(".tag-chip").forEach((el) => {
-    el.remove();
-  });
-  tags.forEach((tag, i) => {
-    const chip = document.createElement("span");
-    chip.className = "tag-chip";
-    chip.textContent = tag;
-
-    const remove = document.createElement("button");
-    remove.type = "button";
-    remove.setAttribute("aria-label", `${tag}を削除`);
-    remove.textContent = "×";
-    remove.addEventListener("click", () => {
-      tags.splice(i, 1);
-      renderTags();
-    });
-    chip.appendChild(remove);
-
-    tagInputWrap.insertBefore(chip, tagInputField);
-  });
-}
-
-tagInputField.addEventListener("keydown", (e) => {
-  // isComposing is true while an IME conversion (e.g. Japanese romaji->kanji)
-  // is in progress; the Enter that confirms the conversion must not also
-  // commit the tag, or IME input becomes unusable here.
-  if (e.isComposing) return;
-  if (e.key === "Enter" || e.key === ",") {
-    e.preventDefault();
-    const value = tagInputField.value.trim();
-    if (value && !tags.includes(value)) {
-      tags.push(value);
-      renderTags();
-    }
-    tagInputField.value = "";
-  } else if (
-    e.key === "Backspace" &&
-    tagInputField.value === "" &&
-    tags.length
-  ) {
-    tags.pop();
-    renderTags();
-  }
 });
 
 function setStep(name, state) {
@@ -104,6 +64,7 @@ function resetStatusPanel() {
 
 function buildAttributes() {
   const attributes = {};
+  const tags = tagInput.getTags();
   if (tags.length > 0) attributes.tags = tags;
   const description = descriptionInput.value.trim();
   if (description) attributes.description = description;
@@ -231,8 +192,7 @@ function resetForm() {
   form.reset();
   fileDropLabel.textContent = "PDFファイルを選択…";
   fileDropLabel.classList.remove("chosen");
-  tags = [];
-  renderTags();
+  tagInput.setTags([]);
   statusPanel.hidden = true;
   setFieldsDisabled(false);
 }

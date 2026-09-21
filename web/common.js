@@ -66,3 +66,21 @@ export async function postJson(path, payload) {
   const body = await response.json().catch(() => ({}));
   return { ok: response.ok, status: response.status, body };
 }
+
+// Mirrors of the server-side limits in lambda/common/validation.ts (used for
+// the forms' maxlength / tag count); keep the two in sync.
+export const MAX_TITLE_LENGTH = 200;
+export const MAX_TAG_LENGTH = 50;
+export const MAX_TAG_COUNT = 50;
+export const MAX_DESCRIPTION_LENGTH = 2000;
+
+/**
+ * Whether a response says the PDF no longer exists: delete-pdf and
+ * update-metadata answer an unknown id with a 404 whose message is exactly
+ * "no such pdf". Any other 404 (a misrouted or not-yet-deployed /api/*
+ * endpoint, an origin error) proves nothing about the PDF, so it must not be
+ * treated as "already gone".
+ */
+export function isNoSuchPdf(status, body) {
+  return status === 404 && body.message === "no such pdf";
+}

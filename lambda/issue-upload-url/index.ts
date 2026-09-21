@@ -9,10 +9,10 @@ import { OBJECTS_PREFIX, PDF_CONTENT_TYPE } from "../../cdk/lib/config";
 import { requireEnv } from "../common/env";
 import { HttpError, jsonResponse, toErrorResponse } from "../common/http";
 import { type ManifestEntry, updateManifest } from "../common/manifest";
+import { parseTitle } from "../common/validation";
 
 const DATA_BUCKET_NAME = requireEnv("DATA_BUCKET_NAME");
 
-const MAX_TITLE_LENGTH = 200;
 const UPLOAD_URL_EXPIRES_IN_SECONDS = 900;
 
 const s3 = new S3Client({});
@@ -45,16 +45,8 @@ function parseRequestBody(event: APIGatewayProxyEventV2): UploadRequest {
   }
 
   const { title: rawTitle, attributes } = parsed as Record<string, unknown>;
-  const title = typeof rawTitle === "string" ? rawTitle.trim() : rawTitle;
+  const title = parseTitle(rawTitle);
 
-  if (typeof title !== "string" || title.length === 0) {
-    throw new ValidationError("title is required");
-  }
-  if (title.length > MAX_TITLE_LENGTH) {
-    throw new ValidationError(
-      `title must be at most ${MAX_TITLE_LENGTH} characters`,
-    );
-  }
   if (
     attributes !== undefined &&
     (typeof attributes !== "object" ||
