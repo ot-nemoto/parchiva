@@ -50,9 +50,11 @@ export function parseTags(value: unknown): string[] {
       continue;
     }
     if (tag.length > MAX_TAG_LENGTH) {
+      // Names the tag: it may be an old one (e.g. set via the CLI, which has no
+      // limit) that's being re-validated along with the rest of the array.
       throw new HttpError(
         400,
-        `each tag must be at most ${MAX_TAG_LENGTH} characters`,
+        `each tag must be at most ${MAX_TAG_LENGTH} characters (too long: "${tag.slice(0, 20)}...")`,
       );
     }
     if (!tags.includes(tag)) {

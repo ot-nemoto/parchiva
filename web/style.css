@@ -140,8 +140,13 @@ main {
   cursor: pointer;
 }
 
-.item-edit:hover {
+.item-edit:hover:not(:disabled) {
   text-decoration: underline;
+}
+
+.item-edit:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 .item-delete {
@@ -318,6 +323,12 @@ main {
   color: var(--fg);
   font: inherit;
   padding: 0.2rem;
+}
+
+.tag-hint {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--danger);
 }
 
 .form-actions {

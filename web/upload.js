@@ -211,6 +211,9 @@ form.addEventListener("submit", async (e) => {
     window.alert("ファイルとタイトルは必須です。");
     return;
   }
+  // A tag typed but not yet confirmed with Enter would otherwise be dropped
+  // silently; if it can't be added (the tag limit), the hint is shown instead.
+  if (!tagInput.commitPending()) return;
 
   statusPanel.hidden = false;
   resetStatusPanel();

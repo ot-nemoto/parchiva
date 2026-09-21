@@ -123,18 +123,25 @@ function renderItem(item, onRemoved) {
     li.replaceWith(renderEditForm(item, onRemoved));
   });
   deleteButton.addEventListener("click", () => {
-    deleteItem(item, { li, deleteButton, deleteError, onRemoved });
+    deleteItem(item, { li, editButton, deleteButton, deleteError, onRemoved });
   });
 
   return li;
 }
 
-async function deleteItem(item, { li, deleteButton, deleteError, onRemoved }) {
+async function deleteItem(
+  item,
+  { li, editButton, deleteButton, deleteError, onRemoved },
+) {
   const confirmed = window.confirm(
     `「${item.title}」を削除します。この操作は取り消せません。よろしいですか？`,
   );
   if (!confirmed) return;
 
+  // Editing meanwhile would swap this row for the edit form, leaving this
+  // request to update a detached node (a success wouldn't remove the visible
+  // row, and a failure's message would be invisible).
+  editButton.disabled = true;
   deleteButton.disabled = true;
   deleteButton.textContent = "削除中…";
   deleteError.hidden = true;
@@ -153,6 +160,7 @@ async function deleteItem(item, { li, deleteButton, deleteError, onRemoved }) {
     console.error(error);
     deleteError.textContent = `削除に失敗しました(${error.message})。もう一度お試しください。`;
     deleteError.hidden = false;
+    editButton.disabled = false;
     deleteButton.disabled = false;
     deleteButton.textContent = "削除";
   }
@@ -239,8 +247,8 @@ function renderEditForm(item, onRemoved) {
   tagField.id = `edit-tags-${item.id}`;
   tagField.placeholder = "タグを入力してEnter";
   tagBox.appendChild(tagField);
-  const tagInput = createTagInput(tagField, current.tags);
   form.appendChild(createField("タグ", tagBox, { forId: tagField.id }));
+  const tagInput = createTagInput(tagField, current.tags);
 
   const descriptionInput = document.createElement("textarea");
   descriptionInput.id = `edit-description-${item.id}`;
@@ -292,6 +300,9 @@ function renderEditForm(item, onRemoved) {
       showError("タイトルは必須です。");
       return;
     }
+    // A tag typed but not yet confirmed with Enter would otherwise be dropped
+    // silently; if it can't be added (the tag limit), the hint is shown instead.
+    if (!tagInput.commitPending()) return;
     const tags = tagInput.getTags();
     const description = descriptionInput.value.trim();
 

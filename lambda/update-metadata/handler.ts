@@ -93,6 +93,17 @@ function setAttribute(
   if (JSON.stringify(attributes?.[key]) === JSON.stringify(value)) {
     return false;
   }
+  // A missing/null attributes is fine to replace (nothing is lost), but any
+  // other non-object value (an array, a string, ...) is somebody's data, from
+  // a hand edit gone wrong: writing a fresh object over it would silently
+  // destroy it, so refuse and let it be fixed in manifest.json by hand.
+  const raw = (entry as { attributes: unknown }).attributes;
+  if (!attributes && raw !== undefined && raw !== null) {
+    throw new HttpError(
+      409,
+      "the manifest entry's attributes is not an object; fix manifest.json by hand",
+    );
+  }
   if (attributes) {
     attributes[key] = value;
   } else {

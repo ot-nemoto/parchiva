@@ -63,6 +63,12 @@ test("parseTags trims, drops empties, removes duplicates keeping the first, and 
   assert.deepEqual(parseTags([]), []);
   assert.equal(parseTags(["x".repeat(MAX_TAG_LENGTH)]).length, 1);
   assertRejects(() => parseTags(["x".repeat(MAX_TAG_LENGTH + 1)]));
+  assertRejects(() => parseTags(["x".repeat(MAX_TAG_LENGTH + 1)]));
+  // The message names the offending tag (it may be an old one being re-validated).
+  assert.throws(
+    () => parseTags(["ok", `${"long-".repeat(20)}`]),
+    /too long: "long-long-long-long-\.\.\."/,
+  );
   assertRejects(() => parseTags("a"));
   assertRejects(() => parseTags(null));
   assertRejects(() => parseTags(["a", 1]));

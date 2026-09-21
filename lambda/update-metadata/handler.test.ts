@@ -304,6 +304,37 @@ test("an entry whose hand-edited attributes isn't an object gets a fresh attribu
   assert.deepEqual(entryA(fake).attributes, { tags: ["a"] });
 });
 
+for (const attributes of [[], "text", 5, ["tags"]]) {
+  test(`attributes that isn't an object (${JSON.stringify(attributes)}) is never overwritten: setting a key is a 409, other updates still work`, async () => {
+    const fake = makeFakeS3(
+      manifestOf(
+        makeEntry(ID_A, {
+          attributes: attributes as unknown as Record<string, unknown>,
+        }),
+      ),
+    );
+    const handler = makeHandler(fake);
+
+    const conflict = await handler(
+      makeJsonPostEvent({ id: ID_A, tags: ["a"] }),
+    );
+    assert.equal(statusOf(conflict), 409);
+    assert.equal(fake.putCount(), 0);
+
+    const titleOnly = await handler(
+      makeJsonPostEvent({ id: ID_A, title: "new title" }),
+    );
+    assert.equal(statusOf(titleOnly), 200);
+    assert.equal(entryA(fake).title, "new title");
+    assert.deepEqual(entryA(fake).attributes, attributes);
+
+    // Removing an attribute that can't be there is a harmless no-op.
+    const removal = await handler(makeJsonPostEvent({ id: ID_A, tags: [] }));
+    assert.equal(statusOf(removal), 200);
+    assert.deepEqual(entryA(fake).attributes, attributes);
+  });
+}
+
 test("an unknown id is a 404 and nothing is written", async () => {
   const fake = makeFakeS3(manifestOf(makeEntry(ID_B)));
 
