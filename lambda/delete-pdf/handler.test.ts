@@ -206,18 +206,6 @@ test("accepts a content-type with parameters and a base64-encoded body", async (
   assert.equal((result as { statusCode: number }).statusCode, 200);
 });
 
-test("uses the manifest entry's key (not the id) for both the delete and the invalidation", async () => {
-  const fakes = makeFakes({
-    version: 1,
-    items: [makeEntry(ID_A, { key: "objects/hand-edited.pdf" })],
-  });
-
-  await makeHandler(fakes)(makeEvent());
-
-  assert.deepEqual(fakes.deletedKeys, ["objects/hand-edited.pdf"]);
-  assert.deepEqual(fakes.invalidatedPaths, ["/objects/hand-edited.pdf"]);
-});
-
 test("an unknown id is a 404 and nothing is deleted", async () => {
   const fakes = makeFakes({ version: 1, items: [makeEntry(ID_B)] });
 
@@ -240,17 +228,23 @@ test("a pending entry is a 409 and nothing is deleted (its upload may still be i
   assert.equal(fakes.getManifest().items.length, 1);
 });
 
-test("an entry whose key is outside objects/ is refused (500) and nothing is deleted", async () => {
-  const fakes = makeFakes({
-    version: 1,
-    items: [makeEntry(ID_A, { key: "manifest.json" })],
+for (const key of [
+  "manifest.json",
+  `objects/${ID_B}.pdf`, // another entry's object
+  "objects/hand-edited.pdf",
+]) {
+  test(`an entry whose key (${key}) doesn't match objects/{id}.pdf is refused (409) and nothing is deleted`, async () => {
+    const fakes = makeFakes({
+      version: 1,
+      items: [makeEntry(ID_A, { key }), makeEntry(ID_B)],
+    });
+
+    const result = await makeHandler(fakes)(makeEvent());
+
+    assert.equal((result as { statusCode: number }).statusCode, 409);
+    assert.deepEqual(fakes.calls, ["GetObjectCommand"]);
   });
-
-  const result = await makeHandler(fakes)(makeEvent());
-
-  assert.equal((result as { statusCode: number }).statusCode, 500);
-  assert.deepEqual(fakes.calls, ["GetObjectCommand"]);
-});
+}
 
 test("if the S3 delete fails, nothing else happens and the entry stays for a retry", async () => {
   const fakes = makeFakes(twoEntries(), { failDelete: true });

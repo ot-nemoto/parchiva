@@ -125,9 +125,13 @@ async function deleteItem(item, { li, deleteButton, deleteError, onRemoved }) {
     const { ok, status, body } = await postJson("/api/delete-pdf", {
       id: item.id,
     });
-    // 404 means it's already gone (e.g. an earlier attempt finished after its
-    // response was lost), which is the state we wanted anyway.
-    if (!ok && status !== 404) {
+    // "no such pdf" (delete-pdf's 404) means it's already gone (e.g. an
+    // earlier attempt finished after its response was lost), which is the state
+    // we wanted anyway. Any other 404 (a misrouted or not-yet-deployed
+    // /api/delete-pdf, an origin error) proves nothing about the PDF, so it
+    // must not be shown as deleted.
+    const alreadyDeleted = status === 404 && body.message === "no such pdf";
+    if (!ok && !alreadyDeleted) {
       throw new Error(body.message || `HTTP ${status}`);
     }
     li.remove();

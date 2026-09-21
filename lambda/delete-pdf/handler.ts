@@ -112,10 +112,17 @@ async function handleRequest(
       "pdf is not confirmed yet (its upload may still be in progress)",
     );
   }
-  // manifest.json is hand-editable; never delete outside objects/ (the IAM
-  // policy is scoped the same way, as a second line of defense).
-  if (typeof entry.key !== "string" || !entry.key.startsWith(OBJECTS_PREFIX)) {
-    throw new Error(`manifest entry ${id} has an unexpected key`);
+  // manifest.json is hand-editable, and issue-upload-url always builds the key
+  // as objects/{id}.pdf. If they disagree, deleting entry.key could remove
+  // (and invalidate) a different PDF's object, so refuse rather than guess -
+  // it has to be fixed in manifest.json by hand. (The IAM policy is also
+  // scoped to objects/*, as a second line of defense.)
+  const expectedKey = `${OBJECTS_PREFIX}${id}.pdf`;
+  if (entry.key !== expectedKey) {
+    throw new HttpError(
+      409,
+      `the manifest entry's key does not match its id (expected ${expectedKey}); fix manifest.json by hand`,
+    );
   }
 
   // Resolved up front so a configuration problem fails before anything is deleted.
@@ -123,8 +130,7 @@ async function handleRequest(
 
   await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: entry.key }));
 
-  // The invalidation path comes from the same validated entry.key as the
-  // delete above (not from the id), so they can never point at different objects.
+  // Same validated key as the delete above, so they can't point at different objects.
   await cloudfront.send(
     new CreateInvalidationCommand({
       DistributionId: distributionId,
