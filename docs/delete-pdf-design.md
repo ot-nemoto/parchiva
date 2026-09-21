@@ -30,9 +30,9 @@ flowchart LR
 
     Browser -- "POST {id}" --> DeleteApi
     DeleteApi -- "OAC(SigV4)" --> DeleteFn
-    DeleteFn -- "① DeleteObject(objects/{id}.pdf)" --> DataBucket
+    DeleteFn -- "① DeleteObject(entry.key)" --> DataBucket
     DeleteFn -- "distribution IDを取得" --> Ssm
-    DeleteFn -- "② CreateInvalidation(/objects/{id}.pdf)" --> ObjectsPath
+    DeleteFn -- "② CreateInvalidation(/entry.key)" --> ObjectsPath
     DeleteFn -- "③ manifest.jsonからエントリ削除" --> DataBucket
 
     classDef new fill:#dcf0e8,stroke:#0e7d5f,color:#075c45;
@@ -74,12 +74,14 @@ flowchart LR
 案Bは`manifest.json`を先に更新するため、後続のステップで失敗するとidが一覧から無くなり、UIから再実行する手段が無くなる(PDFがS3やCDNに残り続け、URLも有効なまま)。案Aは失敗しても常にエントリが一覧に残るので、再実行で復旧できる。案Cは`ManifestEntry.status`の型・Webの表示条件・`cleanup-pending`の対象を広げる必要があり、案Aで既に再実行可能なため見合わない
 - 一覧にリンク切れのエントリが一時的に残るのは、単独運用者が再実行すれば済むため許容する
 - `manifest.json`にidが存在しない場合(削除済みの再実行など)は404を返し、UIは「削除済み」として一覧から取り除く
+- **削除できるのは`status: "confirmed"`のエントリのみ**とし、`pending`は409を返す。`pending`はアップロード中の可能性があり(presigned URLの期限後もPUTは続き得る。[cleanup-pending](../lambda/cleanup-pending/handler.ts)の`STALE_AFTER_MS`のコメント参照)、エントリを消すと後から着地したPDFを`update-manifest`が確認できず孤児になるため。放置された`pending`は従来通り`cleanup-pending`が扱う。UIも`confirmed`しか表示しない
+- 二重クリックやタイムアウト後の再実行などで同じ削除が並行して走った場合、両方が①②を実行しても問題ない(いずれもべき等。invalidationが二重になるだけ)。③の`updateManifest`のmutateは、既にエントリが無ければ`false`を返して書き込みを省略し、成功(200)として扱う(先に読み込んだ時点では存在したため、404にはしない)
 
 ### 3. CloudFrontキャッシュ(365日)への対応
 
 `objects/*`は365日の長期キャッシュ(immutable想定)のため、S3から削除してもエッジにキャッシュされたPDFがしばらく配信され続ける可能性がある。
 
-- **案A(採用)**: 削除の度に`/objects/{id}.pdf`の1パスをinvalidationする。CloudFrontのinvalidationは月1,000パスまで無料(以降$0.005/パス、アカウント全体で合算)で、`BucketDeployment`が1デプロイあたり使う数パスを含めても実質無料
+- **案A(採用)**: 削除の度に、削除したオブジェクトのパス(`/{entry.key}`、つまり`/objects/{id}.pdf`)の1パスをinvalidationする。パスはS3削除と同じ検証済みの`entry.key`から作る(idから組み立てると、手編集で`key`が`objects/{id}.pdf`と異なるエントリの場合に、削除したオブジェクトとは別のパスをinvalidationしてしまい、キャッシュが残る)。CloudFrontのinvalidationは月1,000パスまで無料(以降$0.005/パス、アカウント全体で合算)で、`BucketDeployment`が1デプロイあたり使う数パスを含めても実質無料
 - 案B: invalidationしない(キャッシュが切れるまで残ることを許容する)
 - 案C: S3の`ObjectRemoved`イベントで別Lambdaを起動してinvalidationする
 - **採用理由**: 案Bでは、冒頭の「共有したPDFへのアクセスを後から止めたい」という削除の目的が果たせない。案Cは手動でのS3削除にも効く利点があるが、非同期のため失敗が見えにくく(DLQ等が要る)、構成要素が増える。案Aは削除の失敗として呼び出し元に返せる
@@ -102,7 +104,7 @@ flowchart LR
 | CloudFront | `cloudfront:CreateInvalidation`(決定事項3の通り同一アカウントの`distribution/*`) |
 | SSM | `ssm:GetParameter`(distribution IDのパラメータのみ) |
 
-- 削除対象のキーは、リクエストで受け取ったidから組み立てず`manifest.json`のエントリの`key`を使う。ただし`manifest.json`は手編集され得る([README](../README.md)「登録済みのタイトル・属性を修正したい」)ため、`key`が`objects/`で始まることを確認してから削除する(IAMも`objects/*`に絞ってあるので二重の防御)
+- 削除対象のキー(S3削除・invalidationの両方)は、リクエストで受け取ったidから組み立てず`manifest.json`のエントリの`key`を使う。ただし`manifest.json`は手編集され得る([README](../README.md)「登録済みのタイトル・属性を修正したい」)ため、`key`が`objects/`で始まることを確認してから削除する(IAMも`objects/*`に絞ってあるので二重の防御)
 - CDKのテストで「`manifest.json`に対する`DeleteObject`が付与されていない」ことを確認する(`cleanup-pending`が`DeleteObject`を持たないことを確認している既存テストと同様)
 
 ### 5. リクエスト/レスポンス仕様と、認可・CSRF対策
@@ -114,13 +116,14 @@ flowchart LR
 | 200 | 削除完了(`{ "id": "..." }`) |
 | 400 | idの形式が不正(32桁hexでない)、JSONが不正 |
 | 404 | `manifest.json`に該当idが無い(削除済み) |
-| 405 | POST以外のメソッド |
+| 405 | POST以外のメソッド(`OPTIONS`を含む。CORSヘッダーは付けない) |
+| 409 | 該当エントリが`pending`(アップロード中の可能性。決定事項2) |
 | 415 | `content-type`が`application/json`でない |
 | 500 | S3/CloudFront/`manifest.json`更新のいずれかが失敗(再実行可能) |
 
 **認可**: アップロードと同じく、サイト全体のBasic Authのみとする。
 
-**CSRF対策**: 削除は破壊的な操作で、Basic Auth(ブラウザが資格情報を記憶して自動送信する)だけだと、第三者サイトのフォーム送信などから呼び出される(CSRF)余地がある。そこで`content-type: application/json`を必須にする。別オリジンからの`fetch`で`content-type: application/json`を送るにはCORSプリフライトが必要になるが、このエンドポイントはCORSヘッダーを返さないためブロックされる。`<form>`は`application/json`で送信できない(`application/x-www-form-urlencoded`・`multipart/form-data`・`text/plain`のみ)ため415になる。なお`x-amz-content-sha256`が無いリクエストもOACの署名検証で弾かれる(アップロードUIの実機確認で判明)が、AWS側の挙動への暗黙の依存になるため、Lambda側でも明示的に検証する。
+**CSRF対策**: 削除は破壊的な操作で、Basic Auth(ブラウザが資格情報を記憶して自動送信する)だけだと、第三者サイトのフォーム送信などから呼び出される(CSRF)余地がある。そこで`content-type: application/json`を必須にする(`application/json; charset=utf-8`のようなパラメータ付きも受け付けるよう、`;`より前のメディアタイプを小文字化して比較する。完全一致で比較しない)。別オリジンからの`fetch`で`content-type: application/json`を送るにはCORSプリフライト(`OPTIONS`)が必要になるが、このエンドポイントは`OPTIONS`に405を返しCORSヘッダーも返さないためブロックされる(このCSRF対策はこの前提に依存する)。`<form>`は`application/json`で送信できない(`application/x-www-form-urlencoded`・`multipart/form-data`・`text/plain`のみ)ため415になる。なお`x-amz-content-sha256`が無いリクエストもOACの署名検証で弾かれる(アップロードUIの実機確認で判明)が、AWS側の挙動への暗黙の依存になるため、Lambda側でも明示的に検証する。
 
 `issue-upload-url`には同様のチェックが無いが、アップロードは破壊的でなく、本Issueのスコープ外とする(必要なら別Issueで検討)。
 
@@ -136,7 +139,7 @@ DataBucketのS3バージョニングは有効にしない。バージョニン�
 
 ## テスト方針
 
-- `lambda/delete-pdf/handler.ts`に`createHandler(...)`(S3・CloudFront・SSM等を引数で受け取る)、`index.ts`に配線を置き(`cleanup-pending`と同じ構成)、`handler.test.ts`で各ステップの失敗と再実行、404、不正なid・`content-type`・メソッドを、偽クライアントで検証する
+- `lambda/delete-pdf/handler.ts`に`createHandler(...)`(S3・CloudFront・SSM等を引数で受け取る)、`index.ts`に配線を置き(`cleanup-pending`と同じ構成)、`handler.test.ts`で各ステップの失敗と再実行、404、`pending`の拒否(409)、並行削除(③でエントリが既に無い場合)、`key`が`objects/{id}.pdf`と異なるエントリ、不正なid・`content-type`(パラメータ付きを含む)・メソッド(`OPTIONS`を含む)を、偽クライアントで検証する
 - `cdk/test/pdf-archive-stack.test.ts`に、`/api/delete-pdf`ビヘイビア(Basic Auth・POST許可)、OAC、`lambda:InvokeFunction`/`lambda:InvokeFunctionUrl`の付与、権限の最小性(決定事項4)を追加する。OACの総数を数えている既存テストは4に更新する(OACはFunction URLオリジンごとに作られる)
 - 実機確認: 実際に1件アップロード→削除し、①一覧から消える、②`objects/{id}.pdf`が404/403になる(CDNキャッシュ含む)、③`manifest.json`から消える、を確認する
 
