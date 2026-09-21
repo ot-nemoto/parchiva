@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
   type CloudFrontClient,
   CreateInvalidationCommand,
@@ -9,67 +8,20 @@ import type {
   APIGatewayProxyResultV2,
 } from "aws-lambda";
 import { OBJECTS_PREFIX } from "../../cdk/lib/config";
-import { HttpError, jsonResponse, toErrorResponse } from "../common/http";
+import {
+  HttpError,
+  jsonResponse,
+  parseJsonPost,
+  toErrorResponse,
+} from "../common/http";
 import { getManifest, updateManifest } from "../common/manifest";
-
-const ID_PATTERN = /^[0-9a-f]{32}$/;
+import { parseEntryId } from "../common/validation";
 
 export interface DeletePdfDependencies {
   s3: S3Client;
   cloudfront: CloudFrontClient;
   bucket: string;
   getDistributionId: () => Promise<string>;
-}
-
-function rawBody(event: APIGatewayProxyEventV2): Buffer {
-  return event.isBase64Encoded
-    ? Buffer.from(event.body ?? "", "base64")
-    : Buffer.from(event.body ?? "", "utf-8");
-}
-
-/**
- * Validates the request and returns the id to delete. Beyond input validation,
- * the content-type and x-amz-content-sha256 checks are the CSRF defense (see
- * docs/delete-pdf-design.md decision 5): a cross-site page can't send
- * `content-type: application/json` (or a custom header) without a CORS
- * preflight, which this endpoint never approves.
- */
-function parseRequest(event: APIGatewayProxyEventV2): string {
-  if (event.requestContext.http.method !== "POST") {
-    throw new HttpError(405, "method must be POST");
-  }
-
-  const mediaType = (event.headers["content-type"] ?? "")
-    .split(";")[0]
-    .trim()
-    .toLowerCase();
-  if (mediaType !== "application/json") {
-    throw new HttpError(415, "content-type must be application/json");
-  }
-
-  const body = rawBody(event);
-  const expectedHash = createHash("sha256").update(body).digest("hex");
-  if (event.headers["x-amz-content-sha256"] !== expectedHash) {
-    throw new HttpError(
-      400,
-      "x-amz-content-sha256 must be the SHA-256 (hex) of the request body",
-    );
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(body.toString("utf-8"));
-  } catch {
-    throw new HttpError(400, "body must be valid JSON");
-  }
-  const id =
-    typeof parsed === "object" && parsed !== null
-      ? (parsed as Record<string, unknown>).id
-      : undefined;
-  if (typeof id !== "string" || !ID_PATTERN.test(id)) {
-    throw new HttpError(400, "id must be a 32-character hex string");
-  }
-  return id;
 }
 
 /**
@@ -97,7 +49,7 @@ async function handleRequest(
   { s3, cloudfront, bucket, getDistributionId }: DeletePdfDependencies,
   event: APIGatewayProxyEventV2,
 ): Promise<APIGatewayProxyResultV2> {
-  const id = parseRequest(event);
+  const id = parseEntryId(parseJsonPost(event).id);
 
   const { manifest } = await getManifest(s3, bucket);
   const entry = manifest.items.find((item) => item.id === id);

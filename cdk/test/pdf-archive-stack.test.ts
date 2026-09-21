@@ -439,6 +439,10 @@ type CacheBehavior = {
 const API_ENDPOINTS = [
   { path: "/api/upload-url", functionLogicalId: "IssueUploadUrlFunction" },
   { path: "/api/delete-pdf", functionLogicalId: "DeletePdfFunction" },
+  {
+    path: "/api/update-metadata",
+    functionLogicalId: "UpdateMetadataFunction",
+  },
 ];
 
 for (const { path, functionLogicalId } of API_ENDPOINTS) {
@@ -526,23 +530,27 @@ for (const { path, functionLogicalId } of API_ENDPOINTS) {
   });
 }
 
-test("both Function URLs keep AWS_IAM auth (required for OAC's SigV4 signing)", () => {
+test("every Function URL keeps AWS_IAM auth (required for OAC's SigV4 signing)", () => {
   const template = synthTemplate();
 
   const urls = Object.values(template.findResources("AWS::Lambda::Url"));
-  assert.equal(urls.length, 2, "issue-upload-url and delete-pdf only");
+  assert.equal(
+    urls.length,
+    API_ENDPOINTS.length,
+    "only the API functions have a Function URL",
+  );
   for (const url of urls) {
     assert.equal(url.Properties.AuthType, "AWS_IAM");
   }
 });
 
-test("only the 4 CloudFront origins that need it use OAC: 2 S3 buckets + 2 Lambda Function URLs", () => {
+test("OACs exist only for the 2 S3 buckets and the API Lambda Function URLs", () => {
   const template = synthTemplate();
 
   assert.equal(
     Object.keys(template.findResources("AWS::CloudFront::OriginAccessControl"))
       .length,
-    4,
+    2 + API_ENDPOINTS.length,
   );
 });
 
@@ -594,6 +602,36 @@ test("delete-pdf may delete only under objects/ (never manifest.json), and no ot
       }
     }
   }
+});
+
+test("update-metadata can only read and write manifest.json (no PDFs, CloudFront or SSM)", () => {
+  const template = synthTemplate();
+
+  const policies = Object.entries(template.findResources("AWS::IAM::Policy"));
+  const [, policy] =
+    policies.find(([id]) => id.startsWith("UpdateMetadataFunction")) ?? [];
+  assert.ok(policy, "expected update-metadata's IAM policy");
+
+  const statements = policyStatements(policy);
+  assert.ok(statements.length > 0);
+  for (const statement of statements) {
+    const actions = [statement.Action].flat();
+    assert.ok(
+      actions.every((action) => /^s3:(Get|List|Put|Abort)/.test(action)),
+      `only S3 read/write actions are expected, got ${actions}`,
+    );
+    assert.doesNotMatch(
+      JSON.stringify(statement.Resource),
+      /objects/,
+      "must have no access under objects/",
+    );
+  }
+  // Writes are scoped to manifest.json alone.
+  const writes = statements.filter((statement) =>
+    grantsAction(statement, /^s3:PutObject/),
+  );
+  assert.equal(writes.length, 1);
+  assert.match(JSON.stringify(writes[0].Resource), /manifest\.json/);
 });
 
 test("delete-pdf never references the distribution (that would make the stack circular), reading its id from an SSM parameter instead", () => {

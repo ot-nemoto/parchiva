@@ -202,6 +202,29 @@ export class PdfArchiveStack extends Stack {
       authType: FunctionUrlAuthType.AWS_IAM,
     });
 
+    // Updates a confirmed PDF's title/tags/description in manifest.json (see
+    // docs/update-metadata-design.md). It only ever rewrites the manifest, so
+    // that's all it can touch: no access to the PDFs, CloudFront or SSM.
+    const updateMetadataFn = new NodejsFunction(
+      this,
+      "UpdateMetadataFunction",
+      {
+        functionName: `${NAMING_PREFIX}-update-metadata`,
+        entry: join(__dirname, "../../lambda/update-metadata/index.ts"),
+        handler: "handler",
+        timeout: Duration.seconds(10),
+        memorySize: 256,
+        environment: {
+          DATA_BUCKET_NAME: dataBucket.bucketName,
+        },
+      },
+    );
+    dataBucket.grantRead(updateMetadataFn, MANIFEST_KEY);
+    dataBucket.grantPut(updateMetadataFn, MANIFEST_KEY);
+    const updateMetadataFunctionUrl = updateMetadataFn.addFunctionUrl({
+      authType: FunctionUrlAuthType.AWS_IAM,
+    });
+
     const updateManifestDlq = new Queue(this, "UpdateManifestDlq", {
       enforceSSL: true,
     });
@@ -267,6 +290,9 @@ export class PdfArchiveStack extends Stack {
     );
     const deletePdfOrigin =
       FunctionUrlOrigin.withOriginAccessControl(deletePdfFunctionUrl);
+    const updateMetadataOrigin = FunctionUrlOrigin.withOriginAccessControl(
+      updateMetadataFunctionUrl,
+    );
 
     const webCachePolicy = new CachePolicy(this, "WebCachePolicy", {
       cachePolicyName: `${NAMING_PREFIX}-web`,
@@ -391,7 +417,7 @@ export class PdfArchiveStack extends Stack {
     });
 
     // A same-origin JSON POST API backed by a Lambda Function URL behind the
-    // site's Basic Auth (used by /api/upload-url and /api/delete-pdf).
+    // site's Basic Auth (used by /api/upload-url, /api/delete-pdf and /api/update-metadata).
     const apiBehavior = (origin: IOrigin): BehaviorOptions =>
       withBasicAuth({
         origin,
@@ -451,6 +477,9 @@ export class PdfArchiveStack extends Stack {
         // Lets the browser list UI (web/app.js) delete a PDF - same pattern as
         // /api/upload-url (see docs/delete-pdf-design.md decision 1).
         "/api/delete-pdf": apiBehavior(deletePdfOrigin),
+        // Lets the browser list UI edit a PDF's title/tags/description (see
+        // docs/update-metadata-design.md decision 1).
+        "/api/update-metadata": apiBehavior(updateMetadataOrigin),
       },
     });
 
@@ -478,6 +507,10 @@ export class PdfArchiveStack extends Stack {
     allowCloudFrontInvokeFunction(
       "AllowCloudFrontInvokeDeletePdfFunction",
       deletePdfFn,
+    );
+    allowCloudFrontInvokeFunction(
+      "AllowCloudFrontInvokeUpdateMetadataFunction",
+      updateMetadataFn,
     );
 
     // delete-pdf reads this at runtime (see DISTRIBUTION_ID_PARAMETER_NAME in
