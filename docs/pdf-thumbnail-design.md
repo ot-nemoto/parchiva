@@ -100,6 +100,7 @@ Node.jsに実用的な純粋JSのPDFラスタライザは無いため、ネイ�
 - 対象idが`manifest.json`に存在しない場合も同様に何もせず終了する(`delete-pdf`によって呼び出しの直前に削除された場合や、手動invoke(決定事項8)でのid誤りを想定)
 - 対象エントリが`confirmed`でない場合も同様に何もしない(通常は`update-manifest`からの呼び出しなので起こらないが、手動invoke(決定事項8)で誤ったidを渡した場合の防御)
 - **べき等性**: 対象エントリが既に`thumbnailKey`を持つ場合は、何もせず終了する(S3イベント再送に伴う無条件invoke(決定事項2)・手動invokeの再実行のいずれでも、Ghostscriptの再実行という無駄な計算を避ける)
+- **最終書き込み時にも存在確認をやり直す**: 上記の存在・`confirmed`・べき等性の確認は、ダウンロード前の事前チェックだけでなく、`thumbnailKey`を書き込む`updateManifest`のmutateコールバック自身の中でも同じ内容を再確認する(`delete-pdf`・`update-metadata`の既存実装と同じパターン)。`updateManifest`はETag競合のたびにmutateを最新の状態に対してやり直すため、こうしておけば「ラスタライズ中に対象PDFが削除された」ような競合(決定事項9参照)でも、存在しないエントリに書き込んでしまうことがない
 
 ### 6. Lambdaのリソース設定
 
@@ -140,13 +141,25 @@ Node.jsに実用的な純粋JSのPDFラスタライザは無いため、ネイ�
     --payload '{"id":"<対象のid>"}' /tmp/thumbnail-response.json
   ```
 
+### 9. PDFを削除したときのサムネイルの扱い
+
+`delete-pdf`([#67](https://github.com/ot-nemoto/xxxapp/issues/67)/[#73](https://github.com/ot-nemoto/xxxapp/issues/73))は本機能より先に実装済みで、現状`entry.key`(PDF本体)しか削除しない([handler.ts](../lambda/delete-pdf/handler.ts))。このままだと、サムネイル付きのPDFを削除しても、サムネイルのS3オブジェクトとCloudFrontキャッシュは残り続ける(参照する`manifest.json`のエントリは無くなるが、キーを知っていればいつまでもアクセスできてしまう)。
+
+- **対応(採用)**: `delete-pdf`の`handleRequest`に、`entry.thumbnailKey`がある場合はそれも合わせて削除する処理を追加する
+  - S3削除: `entry.key`に加えて`entry.thumbnailKey`があれば`DeleteObjectCommand`でそれも削除する
+  - CloudFront invalidation: 同じ`CreateInvalidationCommand`の`Paths`に、`thumbnailKey`があれば`/${entry.thumbnailKey}`も加える(1回の呼び出しで両方無効化する。決定事項3の月1,000パス無料枠への影響は誤差レベル)
+  - 権限は`objects/*`への既存の`s3:DeleteObject*`で足りるため、`delete-pdf`のIAM変更は不要
+- **べき等性**: 途中で失敗して再実行されても、既に削除済みのキーへの`DeleteObjectCommand`は成功として扱われる([docs/delete-pdf-design.md](delete-pdf-design.md)決定事項2と同じ)ため、この変更で新たな不整合は生じない
+- **サムネイル生成と削除が競合した場合**: `generate-thumbnail`がラスタライズ中(まだ`manifest.json`に`thumbnailKey`を書く前)に、そのPDFが`delete-pdf`で削除されると、`delete-pdf`はその時点でまだ`thumbnailKey`を見ないため通常通りPDF本体のみ削除する。その後`generate-thumbnail`が書き込もうとする段では、決定事項5の「対象idが存在しない場合は何もしない」(最終書き込み時の再確認を含む)に該当して`manifest.json`は書き換わらないが、**その時点で既にS3へPutしていたサムネイル画像は削除されずに残る**(参照するエントリが無いため誰にも見えないが、S3をわずかに消費する)。発生頻度・影響とも極めて小さいため、この孤立ファイルを掃除する仕組みは作らない(許容する)
+
 ## テスト方針
 
 - `lambda/generate-thumbnail/handler.ts`に`createHandler(...)`(S3・Ghostscriptの呼び出しを引数で受け取れる形にし、実際のバイナリ実行は本物のGhostscriptが無いテスト環境では実行しない。`execFile`をラップした関数を依存として注入し、偽実装で「gsに正しい引数で呼ばれたか」「その出力(ダミーファイル)がPutObjectされるか」を検証する)、`index.ts`に配線(`cleanup-pending`・`delete-pdf`と同じ構成)を置く
 - `handler.test.ts`: 正常系(`manifest.json`を読んでkey/confirmedを確認した上でのサムネイル生成・`thumbnailKey`書き込み)、id不明・`key`不一致・`pending`エントリ・既に`thumbnailKey`を持つ場合(べき等性)での無処理、Ghostscript実行失敗時に`manifest.json`を書き換えないこと、他の属性を保持すること、`update-metadata`等との書き込み競合(ETag不一致)時に`updateManifest`のリトライで両方の変更が残ること
 - `update-manifest`側: 各レコードで`confirmEntry`が成功した後に`generate-thumbnail`を無条件でinvokeすること(既に`confirmed`だった場合=S3イベント再送でも呼ぶこと)、`confirmEntry`が失敗したレコードではinvokeしないこと、invoke失敗(モック)が`update-manifest`のハンドラ自体を失敗させないことを、偽Lambdaクライアントで検証する
 - `cdk/test/pdf-archive-stack.test.ts`: `generate-thumbnail`のメモリ・タイムアウト・一時ストレージ・アーキテクチャ・Layerのアタッチ、権限の最小性(`objects/*`のGet/Put、`manifest.json`のGet/Put、DeleteObjectを持たないこと)、`update-manifest`が`generate-thumbnail`への`InvokeFunction`のみを持つこと、S3イベント通知が引き続き`update-manifest`1つだけであること
-- 実機確認: 実際にPDFをアップロードし、①数秒〜数十秒後に`manifest.json`に`thumbnailKey`が付くこと、②一覧にサムネイルが表示されること、③意図的に壊れたPDF(または`gs`が失敗するような入力)で`confirmed`化自体は成功しサムネイル無しで一覧に出ること、④バックフィルの手動invoke手順、を確認する
+- `delete-pdf`の既存テスト(`handler.test.ts`)に追加: `thumbnailKey`を持つエントリを削除すると、PDF・サムネイル両方が`DeleteObjectCommand`で削除され、invalidationの`Paths`に両方が含まれること(決定事項9)。`thumbnailKey`が無いエントリでは、既存テストの通り従来通りの挙動のままであること
+- 実機確認: 実際にPDFをアップロードし、①数秒〜数十秒後に`manifest.json`に`thumbnailKey`が付くこと、②一覧にサムネイルが表示されること、③意図的に壊れたPDF(または`gs`が失敗するような入力)で`confirmed`化自体は成功しサムネイル無しで一覧に出ること、④バックフィルの手動invoke手順、⑤サムネイル付きPDFを削除すると一覧から消え、サムネイルのURLも配信されなくなること(決定事項9)、を確認する
 
 ## 実装Issueの作業内容(案)
 
@@ -154,6 +167,7 @@ Node.jsに実用的な純粋JSのPDFラスタライザは無いため、ネイ�
 - `update-manifest`: 各レコードで`confirmEntry(key)`の後に`generate-thumbnail`を無条件で非同期invoke(try/catchで囲む。決定事項2。`confirmEntry`自体のシグネチャ・ロジックは変更しない)
 - `lambda/generate-thumbnail`の実装(id検証、`manifest.json`を読んでkey/confirmed/べき等性を確認、S3ダウンロード、Ghostscript呼び出し、S3アップロード、`manifest.json`更新)とテスト
 - `lambda/common/manifest.ts`に`ManifestEntry.thumbnailKey?: string`を追加(決定事項4)
+- `delete-pdf`(既存)に、`thumbnailKey`があればそれも削除・invalidationの対象に加える変更(決定事項9)
 - Web: サムネイル表示(決定事項7)
 - READMEにバックフィル手順を追記(決定事項8)
 - CDK・Lambdaのテストを追加、実機確認
