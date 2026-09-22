@@ -1,0 +1,163 @@
+import { createWriteStream } from "node:fs";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pipeline } from "node:stream/promises";
+import {
+  GetObjectCommand,
+  PutObjectCommand,
+  type S3Client,
+} from "@aws-sdk/client-s3";
+import { OBJECTS_PREFIX } from "../../cdk/lib/config";
+import {
+  getManifest,
+  type ManifestEntry,
+  updateManifest,
+} from "../common/manifest";
+import { parseEntryId } from "../common/validation";
+
+const THUMBNAIL_CONTENT_TYPE = "image/jpeg";
+
+export interface GenerateThumbnailDependencies {
+  s3: S3Client;
+  bucket: string;
+  /** Rasterizes page 1 of `inputPath` (a local PDF) to `outputPath` (a local JPEG). Wraps `/opt/bin/gs` in index.ts. */
+  rasterize: (inputPath: string, outputPath: string) => Promise<void>;
+}
+
+interface GenerateThumbnailEvent {
+  id: unknown;
+}
+
+interface GenerateThumbnailResult {
+  id: string;
+  status: "generated" | "skipped";
+  reason?: string;
+}
+
+function thumbnailKeyFor(id: string): string {
+  return `${OBJECTS_PREFIX}${id}-thumb.jpg`;
+}
+
+function pdfKeyFor(id: string): string {
+  return `${OBJECTS_PREFIX}${id}.pdf`;
+}
+
+/**
+ * Whether `entry` is eligible to have its thumbnail (re)generated right now:
+ * not already done (idempotency), not still uploading, and its key matches
+ * what issue-upload-url would have written (manifest.json is hand-editable -
+ * same defense as delete-pdf, see docs/delete-pdf-design.md decision 4).
+ */
+function eligibility(
+  entry: ManifestEntry | undefined,
+  id: string,
+): { ok: true } | { ok: false; reason: string } {
+  if (!entry) {
+    return { ok: false, reason: "no such pdf" };
+  }
+  if (entry.thumbnailKey) {
+    return { ok: false, reason: "thumbnail already exists" };
+  }
+  if (entry.status !== "confirmed") {
+    return { ok: false, reason: "pdf is not confirmed yet" };
+  }
+  if (entry.key !== pdfKeyFor(id)) {
+    return { ok: false, reason: "manifest entry's key does not match its id" };
+  }
+  return { ok: true };
+}
+
+/**
+ * Generates a JPEG thumbnail of a confirmed PDF's first page and records it
+ * in manifest.json (see docs/pdf-thumbnail-design.md). Every skip case below
+ * (already has a thumbnail, not confirmed, id unknown, key mismatch) is a
+ * normal return, not a throw: this is invoked asynchronously by
+ * update-manifest (decision 2) after every confirm, including redeliveries,
+ * so these are expected outcomes, not failures - throwing would trigger
+ * Lambda's automatic retries and eventually the DLQ for no reason. Only a
+ * genuine failure (Ghostscript, S3, or a manifest write that never
+ * succeeds) throws.
+ *
+ * Takes its S3 client and rasterizer as parameters (rather than module-level
+ * globals) so the handler is directly testable against fakes.
+ */
+export function createHandler(deps: GenerateThumbnailDependencies) {
+  return async (
+    event: GenerateThumbnailEvent,
+  ): Promise<GenerateThumbnailResult> => {
+    const id = parseEntryId(event.id);
+
+    // Checked up front too (not just inside the final write's mutate below)
+    // so a PDF that's already ineligible never pays for a download+rasterize
+    // it's just going to discard.
+    const { manifest: initial } = await getManifest(deps.s3, deps.bucket);
+    const precheck = eligibility(
+      initial.items.find((item) => item.id === id),
+      id,
+    );
+    if (!precheck.ok) {
+      console.log(`generate-thumbnail: skipping ${id}: ${precheck.reason}`);
+      return { id, status: "skipped", reason: precheck.reason };
+    }
+
+    const workDir = await mkdtemp(join(tmpdir(), "thumb-"));
+    try {
+      const pdfPath = join(workDir, "input.pdf");
+      const jpegPath = join(workDir, "output.jpg");
+
+      const object = await deps.s3.send(
+        new GetObjectCommand({ Bucket: deps.bucket, Key: pdfKeyFor(id) }),
+      );
+      if (!object.Body) {
+        throw new Error(`objects/${id}.pdf has no body`);
+      }
+      await pipeline(
+        // @ts-expect-error - Body is a Node.js Readable in the Lambda runtime.
+        object.Body,
+        createWriteStream(pdfPath),
+      );
+
+      await deps.rasterize(pdfPath, jpegPath);
+
+      await deps.s3.send(
+        new PutObjectCommand({
+          Bucket: deps.bucket,
+          Key: thumbnailKeyFor(id),
+          Body: await readFile(jpegPath),
+          ContentType: THUMBNAIL_CONTENT_TYPE,
+        }),
+      );
+
+      let outcome: GenerateThumbnailResult | undefined;
+      await updateManifest(deps.s3, deps.bucket, (manifest) => {
+        const entry = manifest.items.find((item) => item.id === id);
+        // Re-checked here (not just in the precheck above): manifest.json may
+        // have changed while the download/rasterize/upload above was running
+        // (e.g. deleted via delete-pdf - see docs/pdf-thumbnail-design.md
+        // decision 9). updateManifest re-runs this on every ETag conflict
+        // against a fresh read, so this is always evaluated against current
+        // data, however many retries it takes.
+        const check = eligibility(entry, id);
+        if (!check.ok) {
+          outcome = { id, status: "skipped", reason: check.reason };
+          return false;
+        }
+        // biome-ignore lint/style/noNonNullAssertion: eligibility(check.ok) implies entry is defined
+        entry!.thumbnailKey = thumbnailKeyFor(id);
+        outcome = { id, status: "generated" };
+        return true;
+      });
+
+      if (!outcome) {
+        throw new Error("updateManifest returned without running the mutation");
+      }
+      if (outcome.status === "skipped") {
+        console.log(`generate-thumbnail: skipping ${id}: ${outcome.reason}`);
+      }
+      return outcome;
+    } finally {
+      await rm(workDir, { recursive: true, force: true });
+    }
+  };
+}

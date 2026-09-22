@@ -71,12 +71,24 @@ function renderItem(item, onRemoved) {
   const li = document.createElement("li");
   li.className = "item";
 
+  if (item.thumbnailKey) {
+    li.appendChild(renderThumbnail(item.thumbnailKey));
+  }
+
+  // Everything but the thumbnail lives in one wrapper: .item becomes a flex
+  // row of at most 2 children (thumbnail + body) - see decision 7 of
+  // docs/pdf-thumbnail-design.md for why this can't just be 4 direct
+  // children of .item.
+  const body = document.createElement("div");
+  body.className = "item-body";
+  li.appendChild(body);
+
   const title = document.createElement("h2");
   title.className = "item-title";
   title.textContent = item.title;
-  li.appendChild(title);
+  body.appendChild(title);
 
-  li.appendChild(renderAttributes(item));
+  body.appendChild(renderAttributes(item));
 
   const actions = document.createElement("div");
   actions.className = "item-actions";
@@ -112,12 +124,12 @@ function renderItem(item, onRemoved) {
   deleteButton.textContent = "削除";
   actions.appendChild(deleteButton);
 
-  li.appendChild(actions);
+  body.appendChild(actions);
 
   const deleteError = document.createElement("p");
   deleteError.className = "item-error";
   deleteError.hidden = true;
-  li.appendChild(deleteError);
+  body.appendChild(deleteError);
 
   editButton.addEventListener("click", () => {
     li.replaceWith(renderEditForm(item, onRemoved));
@@ -127,6 +139,20 @@ function renderItem(item, onRemoved) {
   });
 
   return li;
+}
+
+function renderThumbnail(thumbnailKey) {
+  const img = document.createElement("img");
+  img.className = "item-thumbnail";
+  img.src = `/${thumbnailKey}`;
+  img.loading = "lazy";
+  img.alt = "";
+  // A thumbnailKey can point at an object that's missing or corrupt (see
+  // "画像の読み込み失敗時" in decision 7 of docs/pdf-thumbnail-design.md) -
+  // without this, a failed load would show the browser's broken-image icon.
+  // Removing the element falls back to the same layout as no thumbnail.
+  img.addEventListener("error", () => img.remove());
+  return img;
 }
 
 async function deleteItem(

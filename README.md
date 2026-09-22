@@ -150,6 +150,30 @@ curl -s -u "$BASIC_AUTH_USER:$BASIC_AUTH_PASSWORD" https://pdf.nemoto.click/mani
 
 途中で失敗した場合は、画面に失敗の旨が表示され、そのPDFは一覧に残る。もう一度「削除」を押せば、済んでいるステップも含めて安全にやり直される。
 
+## サムネイルを生成する
+
+PDFをアップロードすると、1ページ目のサムネイル画像(JPEG)が自動生成され一覧に表示される(`generate-thumbnail` Lambda。`update-manifest`が確認した直後に自動的に非同期で呼び出す)。通常は数秒〜数十秒で反映される。設計の詳細は[docs/pdf-thumbnail-design.md](docs/pdf-thumbnail-design.md)を参照。
+
+生成に失敗した場合(壊れたPDF等)や、この機能を追加する前にアップロード済みのPDFにはサムネイルが付かない。自動でのリトライ・一括処理は行わないため、必要な場合は対象PDFのidを指定して手動で再実行する。
+
+**1. サムネイルが無い`confirmed`エントリのidを確認する**
+
+```sh
+DATA_BUCKET=$(aws s3api list-buckets --query "Buckets[?starts_with(Name, 'pdf-archive-data-')].Name" --output text)
+aws s3api get-object --bucket "$DATA_BUCKET" --key manifest.json /tmp/manifest.json >/dev/null
+jq -r '.items[] | select(.status == "confirmed" and (.thumbnailKey | not)) | "\(.id)\t\(.title)"' /tmp/manifest.json
+```
+
+**2. 1件ずつ手動invokeする**
+
+```sh
+aws lambda invoke --function-name pdf-archive-generate-thumbnail \
+  --payload '{"id":"<対象のid>"}' /tmp/thumbnail-response.json
+cat /tmp/thumbnail-response.json
+```
+
+`{"id": "...", "status": "generated"}`が返れば成功。`"status": "skipped"`の場合は同時に返る`reason`で理由を確認する(既に生成済み・`confirmed`でない・idが存在しない、のいずれか)。それ以外(タイムアウト等)はエラーとして`errorMessage`が返る。
+
 ## サイトへのアクセス
 
 Web一覧(`/`)・`manifest.json`にBasic認証が掛かっている(CloudFront Functionで検証)。ブラウザでは初回のみ入力を求められ、以降はブラウザが認証情報を記憶する(ブラウザを閉じるまでなど。詳細は#21のコメント参照)。認証情報はGitHub Secrets(`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`)で管理している。忘れた場合はトラブルシューティングの「Basic認証の資格情報を確認する」を参照。
@@ -230,22 +254,29 @@ aws s3api put-object --bucket "$DATA_BUCKET" --key manifest.json --body /tmp/man
 
 通常は数秒で`update-manifest`が確認する。しばらく待っても変わらない場合は、DLQを確認する。
 
-### DLQ(失敗した`update-manifest`呼び出し)を確認する
+### DLQ(失敗した非同期呼び出し)を確認する
 
-> [!NOTE]
-> 現時点でスタック内のSQSキューは`update-manifest`用DLQの1つのみのため、下記のクエリで一意に取得できる。将来別のキューが追加された場合はこのクエリが複数件返すようになるので、その際は`--query`にキュー名などの条件を追加して絞り込むこと。
+`update-manifest`用と`generate-thumbnail`用の2つのDLQがある。CDKの論理IDの先頭一致で個別に取得する。
 
 ```sh
-DLQ_URL=$(aws cloudformation describe-stack-resources \
+UPDATE_MANIFEST_DLQ_URL=$(aws cloudformation describe-stack-resources \
   --stack-name pdf-archive-stack \
-  --query "StackResources[?ResourceType=='AWS::SQS::Queue'].PhysicalResourceId" \
+  --query "StackResources[?starts_with(LogicalResourceId, 'UpdateManifestDlq')].PhysicalResourceId" \
+  --output text)
+GENERATE_THUMBNAIL_DLQ_URL=$(aws cloudformation describe-stack-resources \
+  --stack-name pdf-archive-stack \
+  --query "StackResources[?starts_with(LogicalResourceId, 'GenerateThumbnailDlq')].PhysicalResourceId" \
   --output text)
 
 # --wait-time-seconds で長時間ポーリングにし、メッセージの取りこぼしを防ぐ
-aws sqs receive-message --queue-url "$DLQ_URL" --max-number-of-messages 10 --wait-time-seconds 5
+aws sqs receive-message --queue-url "$UPDATE_MANIFEST_DLQ_URL" --max-number-of-messages 10 --wait-time-seconds 5
 ```
 
-メッセージがあれば、`requestPayload`から対象のS3オブジェクトキーを確認できる。原因を解消した後、対象の`pending`エントリはそのオブジェクトが実在すれば`cleanup-pending`の手動実行で`confirmed`に自己修復される(下記参照)。確認後、不要なメッセージは`aws sqs purge-queue --queue-url "$DLQ_URL"`で削除できる。
+`update-manifest`のメッセージは、`requestPayload`から対象のS3オブジェクトキーを確認できる。原因を解消した後、対象の`pending`エントリはそのオブジェクトが実在すれば`cleanup-pending`の手動実行で`confirmed`に自己修復される(下記参照)。
+
+`generate-thumbnail`のメッセージは、`requestPayload`に`{"id": "..."}`が入っている。原因を解消した後、上記「サムネイルを生成する」の手順2で対象idを手動invokeし直す。
+
+いずれも確認後、不要なメッセージは`aws sqs purge-queue --queue-url "<対象のDLQ_URL>"`で削除できる。
 
 ### `cleanup-pending`を手動実行する
 
