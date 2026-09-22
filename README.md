@@ -127,11 +127,34 @@ curl -s -u "$BASIC_AUTH_USER:$BASIC_AUTH_PASSWORD" https://pdf.nemoto.click/mani
 
 `"status": "confirmed"`になっていればアップロード完了。`https://pdf.nemoto.click/`の一覧にも表示される(ブラウザでは初回アクセス時にユーザー名/パスワードの入力を求められる)。
 
+## タイトル・タグ・説明を編集する
+
+[https://pdf.nemoto.click/](https://pdf.nemoto.click/)の一覧で、各PDFの「編集」を押すと、その場でタイトル・タグ・説明を直せる。「保存」で反映され、「キャンセル」で元に戻る。
+
+- 変更した項目だけが更新される。空にしたタグ・説明は項目ごと消える(タイトルは空にできない)
+- カテゴリ・公開日など、画面に無い属性は、編集しても消えずそのまま残る(画面からは変更できない。修正したい場合は下記「登録済みのタイトル・属性(タグ等)を修正したい」の手動編集を使う)
+- 上限: タイトル200文字、タグは1つ50文字・50個まで、説明2000文字
+- 同じPDFを2つのタブで同時に編集した場合は、後から保存した方が反映される
+
+設計の詳細は[docs/update-metadata-design.md](docs/update-metadata-design.md)を参照。
+
+## PDFを削除する
+
+[https://pdf.nemoto.click/](https://pdf.nemoto.click/)の一覧で、各PDFの右端にある「削除」を押す(確認ダイアログが出る)。次の3つを順に行う:
+
+1. S3のPDF(`objects/{id}.pdf`)を削除する
+2. CloudFrontのキャッシュ(`objects/*`は365日キャッシュ)を無効化する。通常は数分以内に配信が止まる
+3. `manifest.json`からエントリを削除する
+
+**削除は取り消せない**(S3のバージョニングは有効にしていない)。一覧に表示されるのは`confirmed`のPDFだけで、`confirmed`のPDFしか削除できない。設計の詳細は[docs/delete-pdf-design.md](docs/delete-pdf-design.md)を参照。
+
+途中で失敗した場合は、画面に失敗の旨が表示され、そのPDFは一覧に残る。もう一度「削除」を押せば、済んでいるステップも含めて安全にやり直される。
+
 ## サイトへのアクセス
 
 Web一覧(`/`)・`manifest.json`にBasic認証が掛かっている(CloudFront Functionで検証)。ブラウザでは初回のみ入力を求められ、以降はブラウザが認証情報を記憶する(ブラウザを閉じるまでなど。詳細は#21のコメント参照)。認証情報はGitHub Secrets(`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`)で管理している。忘れた場合はトラブルシューティングの「Basic認証の資格情報を確認する」を参照。
 
-**PDFダウンロード(`objects/*`)にはBasic認証が掛かっていない**([#53](https://github.com/ot-nemoto/xxxapp/issues/53))。ランダムなID(推測不可能)だけで保護されており、URLを知っている人は誰でも・期限なくアクセスできる(`Access-Control-Allow-Origin: *`も付与しているため、別ドメインのページから`fetch`で読み込むことも可能)。共有したくない場合は一覧・`manifest.json`を通じてURLを知られないようにする以外に制限手段は無い。後からアクセスを止めたい場合は、そのPDFを削除するか別IDで再アップロードし直す必要がある。
+**PDFダウンロード(`objects/*`)にはBasic認証が掛かっていない**([#53](https://github.com/ot-nemoto/xxxapp/issues/53))。ランダムなID(推測不可能)だけで保護されており、URLを知っている人は誰でも・期限なくアクセスできる(`Access-Control-Allow-Origin: *`も付与しているため、別ドメインのページから`fetch`で読み込むことも可能)。共有したくない場合は一覧・`manifest.json`を通じてURLを知られないようにする以外に制限手段は無い。後からアクセスを止めたい場合は、一覧の「削除」(上記「PDFを削除する」)で削除する。削除するとCloudFrontのキャッシュも無効化されるので、通常は数分以内に配信が止まる。
 
 ## トラブルシューティング
 
@@ -157,7 +180,7 @@ aws s3api copy-object \
 
 ### 登録済みのタイトル・属性(タグ等)を修正したい
 
-アップロード後にタイトルやタグを変更する専用の仕組みは無いため、`manifest.json`を直接編集する。1コマンドにまとめず、ステップごとに分けて実行すること(特に手順2はコマンド中の`<...>`を実際の値に書き換える必要があるため、まとめてコピペすると書き換えを忘れやすい)。
+タイトル・タグ・説明は一覧の「編集」から変更できる(上記「タイトル・タグ・説明を編集する」)。カテゴリ・公開日など画面から変更できない属性の修正や、`manifest.json`自体の手直しは、`manifest.json`を直接編集する。1コマンドにまとめず、ステップごとに分けて実行すること(特に手順2はコマンド中の`<...>`を実際の値に書き換える必要があるため、まとめてコピペすると書き換えを忘れやすい)。
 
 ```sh
 DATA_BUCKET=$(aws s3api list-buckets --query "Buckets[?starts_with(Name, 'pdf-archive-data-')].Name" --output text)

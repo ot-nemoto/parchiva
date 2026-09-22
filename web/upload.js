@@ -1,4 +1,10 @@
-import { buildPdfViewerUrl, toDownloadFilename } from "./common.js";
+import {
+  buildPdfViewerUrl,
+  MAX_DESCRIPTION_LENGTH,
+  postJson,
+  toDownloadFilename,
+} from "./common.js";
+import { createTagInput } from "./tag-input.js";
 
 // Matches scripts/upload.sh's POLL_ATTEMPTS/POLL_INTERVAL_SECONDS (see
 // docs/upload-script-design.md) so the browser and CLI give confirmed/pending
@@ -17,10 +23,9 @@ const statusPanel = document.getElementById("statusPanel");
 const resultArea = document.getElementById("resultArea");
 const progressTrack = document.getElementById("progressTrack");
 const progressFill = document.getElementById("progressFill");
-const tagInputWrap = document.getElementById("tagInput");
-const tagInputField = document.getElementById("tagInputField");
 
-let tags = [];
+const tagInput = createTagInput(document.getElementById("tagInputField"));
+descriptionInput.maxLength = MAX_DESCRIPTION_LENGTH;
 
 // Called both while a submission is in flight and after a successful one
 // (which leaves the form disabled - see the submit handler below): the
@@ -28,9 +33,10 @@ let tags = [];
 // wouldn't change what's being/was uploaded, only misleadingly suggest it
 // would. resetForm() is what re-enables everything again.
 function setFieldsDisabled(disabled) {
-  for (const el of [fileInput, titleInput, tagInputField, descriptionInput]) {
+  for (const el of [fileInput, titleInput, descriptionInput]) {
     el.disabled = disabled;
   }
+  tagInput.setDisabled(disabled);
   fileDrop.classList.toggle("disabled", disabled);
   submitBtn.disabled = disabled;
 }
@@ -39,52 +45,6 @@ fileInput.addEventListener("change", () => {
   const file = fileInput.files[0];
   fileDropLabel.textContent = file ? file.name : "PDFファイルを選択…";
   fileDropLabel.classList.toggle("chosen", Boolean(file));
-});
-
-function renderTags() {
-  tagInputWrap.querySelectorAll(".tag-chip").forEach((el) => {
-    el.remove();
-  });
-  tags.forEach((tag, i) => {
-    const chip = document.createElement("span");
-    chip.className = "tag-chip";
-    chip.textContent = tag;
-
-    const remove = document.createElement("button");
-    remove.type = "button";
-    remove.setAttribute("aria-label", `${tag}を削除`);
-    remove.textContent = "×";
-    remove.addEventListener("click", () => {
-      tags.splice(i, 1);
-      renderTags();
-    });
-    chip.appendChild(remove);
-
-    tagInputWrap.insertBefore(chip, tagInputField);
-  });
-}
-
-tagInputField.addEventListener("keydown", (e) => {
-  // isComposing is true while an IME conversion (e.g. Japanese romaji->kanji)
-  // is in progress; the Enter that confirms the conversion must not also
-  // commit the tag, or IME input becomes unusable here.
-  if (e.isComposing) return;
-  if (e.key === "Enter" || e.key === ",") {
-    e.preventDefault();
-    const value = tagInputField.value.trim();
-    if (value && !tags.includes(value)) {
-      tags.push(value);
-      renderTags();
-    }
-    tagInputField.value = "";
-  } else if (
-    e.key === "Backspace" &&
-    tagInputField.value === "" &&
-    tags.length
-  ) {
-    tags.pop();
-    renderTags();
-  }
 });
 
 function setStep(name, state) {
@@ -104,42 +64,21 @@ function resetStatusPanel() {
 
 function buildAttributes() {
   const attributes = {};
+  const tags = tagInput.getTags();
   if (tags.length > 0) attributes.tags = tags;
   const description = descriptionInput.value.trim();
   if (description) attributes.description = description;
   return attributes;
 }
 
-// CloudFront's Origin Access Control signs this request with SigV4 before
-// forwarding it to issue-upload-url's Function URL, and Lambda's AWS_IAM auth
-// verifies that signature - which requires the payload hash to be signed
-// (Lambda rejects UNSIGNED-PAYLOAD). CloudFront only signs the hash actually
-// present in this header; it doesn't compute it from the body itself. See
-// https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-lambda.html
-// ("If you use PUT or POST methods with your Lambda function URL...").
-async function sha256Hex(text) {
-  const bytes = new TextEncoder().encode(text);
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(digest))
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
-}
-
 async function issueUploadUrl(title, attributes) {
-  const requestBody = JSON.stringify({ title, attributes });
-  const response = await fetch("/api/upload-url", {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-amz-content-sha256": await sha256Hex(requestBody),
-    },
-    body: requestBody,
+  const { ok, status, body } = await postJson("/api/upload-url", {
+    title,
+    attributes,
   });
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) {
+  if (!ok) {
     throw new Error(
-      body.message ||
-        `アップロードURLの発行に失敗しました(HTTP ${response.status})`,
+      body.message || `アップロードURLの発行に失敗しました(HTTP ${status})`,
     );
   }
   return body;
@@ -253,8 +192,7 @@ function resetForm() {
   form.reset();
   fileDropLabel.textContent = "PDFファイルを選択…";
   fileDropLabel.classList.remove("chosen");
-  tags = [];
-  renderTags();
+  tagInput.setTags([]);
   statusPanel.hidden = true;
   setFieldsDisabled(false);
 }
@@ -273,6 +211,9 @@ form.addEventListener("submit", async (e) => {
     window.alert("ファイルとタイトルは必須です。");
     return;
   }
+  // A tag typed but not yet confirmed with Enter would otherwise be dropped
+  // silently; if it can't be added (the tag limit), the hint is shown instead.
+  if (!tagInput.commitPending()) return;
 
   statusPanel.hidden = false;
   resetStatusPanel();

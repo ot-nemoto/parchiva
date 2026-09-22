@@ -1,4 +1,14 @@
-import { buildPdfViewerUrl, toDownloadFilename } from "./common.js";
+import {
+  buildPdfViewerUrl,
+  isNoSuchPdf,
+  MAX_DESCRIPTION_LENGTH,
+  MAX_TITLE_LENGTH,
+  postJson,
+  toDownloadFilename,
+} from "./common.js";
+import { createTagInput } from "./tag-input.js";
+
+const EMPTY_MESSAGE = "登録されているPDFはまだありません。";
 
 const ATTRIBUTE_LABELS = {
   category: "カテゴリ",
@@ -32,12 +42,17 @@ async function main() {
   }
 
   if (items.length === 0) {
-    showStatus(status, "登録されているPDFはまだありません。");
+    showStatus(status, EMPTY_MESSAGE);
     return;
   }
 
+  const onItemRemoved = () => {
+    if (list.children.length === 0) {
+      showStatus(status, EMPTY_MESSAGE);
+    }
+  };
   for (const item of items.sort(byCreatedAtDesc)) {
-    list.appendChild(renderItem(item));
+    list.appendChild(renderItem(item, onItemRemoved));
   }
 }
 
@@ -52,7 +67,7 @@ function parsedTimeOrOldest(dateString) {
   return Number.isNaN(time) ? -Infinity : time;
 }
 
-function renderItem(item) {
+function renderItem(item, onRemoved) {
   const li = document.createElement("li");
   li.className = "item";
 
@@ -83,7 +98,247 @@ function renderItem(item) {
   viewerLink.textContent = "別画面で開く";
   actions.appendChild(viewerLink);
 
+  const editButton = document.createElement("button");
+  editButton.type = "button";
+  editButton.className = "item-edit";
+  editButton.textContent = "編集";
+  actions.appendChild(editButton);
+
+  // Kept at the far end of the row (see .item-delete) so it isn't easy to hit
+  // by accident next to the links.
+  const deleteButton = document.createElement("button");
+  deleteButton.type = "button";
+  deleteButton.className = "item-delete";
+  deleteButton.textContent = "削除";
+  actions.appendChild(deleteButton);
+
   li.appendChild(actions);
+
+  const deleteError = document.createElement("p");
+  deleteError.className = "item-error";
+  deleteError.hidden = true;
+  li.appendChild(deleteError);
+
+  editButton.addEventListener("click", () => {
+    li.replaceWith(renderEditForm(item, onRemoved));
+  });
+  deleteButton.addEventListener("click", () => {
+    deleteItem(item, { li, editButton, deleteButton, deleteError, onRemoved });
+  });
+
+  return li;
+}
+
+async function deleteItem(
+  item,
+  { li, editButton, deleteButton, deleteError, onRemoved },
+) {
+  const confirmed = window.confirm(
+    `「${item.title}」を削除します。この操作は取り消せません。よろしいですか？`,
+  );
+  if (!confirmed) return;
+
+  // Editing meanwhile would swap this row for the edit form, leaving this
+  // request to update a detached node (a success wouldn't remove the visible
+  // row, and a failure's message would be invisible).
+  editButton.disabled = true;
+  deleteButton.disabled = true;
+  deleteButton.textContent = "削除中…";
+  deleteError.hidden = true;
+  try {
+    const { ok, status, body } = await postJson("/api/delete-pdf", {
+      id: item.id,
+    });
+    // "no such pdf" means it's already gone (e.g. an earlier attempt finished
+    // after its response was lost), which is the state we wanted anyway.
+    if (!ok && !isNoSuchPdf(status, body)) {
+      throw new Error(body.message || `HTTP ${status}`);
+    }
+    li.remove();
+    onRemoved();
+  } catch (error) {
+    console.error(error);
+    deleteError.textContent = `削除に失敗しました(${error.message})。もう一度お試しください。`;
+    deleteError.hidden = false;
+    editButton.disabled = false;
+    deleteButton.disabled = false;
+    deleteButton.textContent = "削除";
+  }
+}
+
+function tagsOf(item) {
+  const tags = item.attributes?.tags;
+  return Array.isArray(tags)
+    ? tags.filter((tag) => typeof tag === "string")
+    : [];
+}
+
+function descriptionOf(item) {
+  const description = item.attributes?.description;
+  return typeof description === "string" ? description : "";
+}
+
+function sameTags(a, b) {
+  return a.length === b.length && a.every((tag, i) => tag === b[i]);
+}
+
+// The item with the values update-metadata reports as stored. Only the keys it
+// manages change; every other attribute (category, publishedDate, ...) stays.
+function withUpdatedMetadata(item, result) {
+  const attributes = { ...(item.attributes ?? {}) };
+  if (result.tags.length > 0) {
+    attributes.tags = result.tags;
+  } else {
+    delete attributes.tags;
+  }
+  if (result.description !== "") {
+    attributes.description = result.description;
+  } else {
+    delete attributes.description;
+  }
+  return { ...item, title: result.title, attributes };
+}
+
+function createField(
+  labelText,
+  control,
+  { required = false, forId = control.id } = {},
+) {
+  const field = document.createElement("div");
+  field.className = "field";
+  const label = document.createElement("label");
+  label.textContent = labelText;
+  if (required) label.className = "required";
+  label.htmlFor = forId;
+  field.appendChild(label);
+  field.appendChild(control);
+  return field;
+}
+
+// Replaces the item's row with an inline form for its title, tags and
+// description. Only fields that were actually changed are sent, so an entry
+// whose other fields are (say) over the current limits can still have just its
+// title fixed. On success the whole row is re-rendered from the updated item,
+// so everything derived from the title (heading, download file name, delete
+// confirmation) is refreshed too.
+function renderEditForm(item, onRemoved) {
+  const current = {
+    title: item.title,
+    tags: tagsOf(item),
+    description: descriptionOf(item),
+  };
+  const li = document.createElement("li");
+  li.className = "item item-editing";
+  const form = document.createElement("form");
+  form.className = "edit-form";
+  li.appendChild(form);
+
+  const titleInput = document.createElement("input");
+  titleInput.type = "text";
+  titleInput.id = `edit-title-${item.id}`;
+  titleInput.maxLength = MAX_TITLE_LENGTH;
+  titleInput.value = current.title;
+  form.appendChild(createField("タイトル", titleInput, { required: true }));
+
+  const tagBox = document.createElement("div");
+  tagBox.className = "tag-input";
+  const tagField = document.createElement("input");
+  tagField.type = "text";
+  tagField.id = `edit-tags-${item.id}`;
+  tagField.placeholder = "タグを入力してEnter";
+  tagBox.appendChild(tagField);
+  form.appendChild(createField("タグ", tagBox, { forId: tagField.id }));
+  const tagInput = createTagInput(tagField, current.tags);
+
+  const descriptionInput = document.createElement("textarea");
+  descriptionInput.id = `edit-description-${item.id}`;
+  descriptionInput.maxLength = MAX_DESCRIPTION_LENGTH;
+  descriptionInput.value = current.description;
+  form.appendChild(createField("説明", descriptionInput));
+
+  const actions = document.createElement("div");
+  actions.className = "form-actions";
+  const saveButton = document.createElement("button");
+  saveButton.type = "submit";
+  saveButton.className = "submit-btn";
+  saveButton.textContent = "保存";
+  const cancelButton = document.createElement("button");
+  cancelButton.type = "button";
+  cancelButton.className = "cancel-btn";
+  cancelButton.textContent = "キャンセル";
+  actions.append(saveButton, cancelButton);
+  form.appendChild(actions);
+
+  const error = document.createElement("p");
+  error.className = "item-error";
+  error.hidden = true;
+  form.appendChild(error);
+
+  const showError = (message) => {
+    error.textContent = message;
+    error.hidden = false;
+  };
+  const setBusy = (busy) => {
+    titleInput.disabled = busy;
+    descriptionInput.disabled = busy;
+    tagInput.setDisabled(busy);
+    saveButton.disabled = busy;
+    cancelButton.disabled = busy;
+    saveButton.textContent = busy ? "保存中…" : "保存";
+  };
+
+  cancelButton.addEventListener("click", () => {
+    li.replaceWith(renderItem(item, onRemoved));
+  });
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    error.hidden = true;
+
+    const title = titleInput.value.trim();
+    if (title === "") {
+      showError("タイトルは必須です。");
+      return;
+    }
+    // A tag typed but not yet confirmed with Enter would otherwise be dropped
+    // silently; if it can't be added (the tag limit), the hint is shown instead.
+    if (!tagInput.commitPending()) return;
+    const tags = tagInput.getTags();
+    const description = descriptionInput.value.trim();
+
+    const changes = {};
+    if (title !== current.title) changes.title = title;
+    if (!sameTags(tags, current.tags)) changes.tags = tags;
+    if (description !== current.description) changes.description = description;
+    if (Object.keys(changes).length === 0) {
+      li.replaceWith(renderItem(item, onRemoved));
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const { ok, status, body } = await postJson("/api/update-metadata", {
+        id: item.id,
+        ...changes,
+      });
+      if (isNoSuchPdf(status, body)) {
+        // Deleted elsewhere in the meantime.
+        li.remove();
+        onRemoved();
+        return;
+      }
+      if (!ok) {
+        throw new Error(body.message || `HTTP ${status}`);
+      }
+      li.replaceWith(renderItem(withUpdatedMetadata(item, body), onRemoved));
+    } catch (caught) {
+      console.error(caught);
+      showError(
+        `保存に失敗しました(${caught.message})。もう一度お試しください。`,
+      );
+      setBusy(false);
+    }
+  });
 
   return li;
 }
