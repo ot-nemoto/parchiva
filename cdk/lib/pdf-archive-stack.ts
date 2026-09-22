@@ -5,6 +5,7 @@ import {
   CfnOutput,
   Duration,
   RemovalPolicy,
+  Size,
   Stack,
   type StackProps,
 } from "aws-cdk-lib";
@@ -29,9 +30,11 @@ import {
 } from "aws-cdk-lib/aws-cloudfront-origins";
 import { PolicyStatement } from "aws-cdk-lib/aws-iam";
 import {
+  Architecture,
   CfnPermission,
   FunctionUrlAuthType,
   type IFunction,
+  LayerVersion,
 } from "aws-cdk-lib/aws-lambda";
 import { SqsDestination } from "aws-cdk-lib/aws-lambda-destinations";
 import { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
@@ -225,6 +228,52 @@ export class PdfArchiveStack extends Stack {
       authType: FunctionUrlAuthType.AWS_IAM,
     });
 
+    // Rasterizes a confirmed PDF's first page to a JPEG thumbnail (see
+    // docs/pdf-thumbnail-design.md). Invoked asynchronously by
+    // update-manifest right after each confirm (decision 2 below), or
+    // manually for backfill (decision 8). Sized well above the other Lambdas
+    // - and given a pinned architecture + Ghostscript Layer - specifically
+    // for running Ghostscript on PDFs up to ~500MB (decision 6).
+    //
+    // The version number was last verified against the live ARN with
+    // `aws lambda get-layer-version --layer-name arn:aws:lambda:<region>:764866452798:layer:ghostscript-arm64 --version-number <N> --region <region>`
+    // (see decision 1) - re-verify and bump before assuming this is current.
+    const GHOSTSCRIPT_ARM64_LAYER_VERSION = 2;
+    const ghostscriptLayer = LayerVersion.fromLayerVersionArn(
+      this,
+      "GhostscriptLayer",
+      `arn:${Aws.PARTITION}:lambda:${this.region}:764866452798:layer:ghostscript-arm64:${GHOSTSCRIPT_ARM64_LAYER_VERSION}`,
+    );
+
+    const generateThumbnailDlq = new Queue(this, "GenerateThumbnailDlq", {
+      enforceSSL: true,
+    });
+
+    const generateThumbnailFn = new NodejsFunction(
+      this,
+      "GenerateThumbnailFunction",
+      {
+        functionName: `${NAMING_PREFIX}-generate-thumbnail`,
+        entry: join(__dirname, "../../lambda/generate-thumbnail/index.ts"),
+        handler: "handler",
+        timeout: Duration.minutes(3),
+        memorySize: 1536,
+        ephemeralStorageSize: Size.mebibytes(2048),
+        architecture: Architecture.ARM_64,
+        layers: [ghostscriptLayer],
+        environment: {
+          DATA_BUCKET_NAME: dataBucket.bucketName,
+        },
+        onFailure: new SqsDestination(generateThumbnailDlq),
+      },
+    );
+    // Reads the source PDF and writes the thumbnail, both under objects/*;
+    // reads+writes manifest.json (thumbnailKey only) - no delete access anywhere.
+    dataBucket.grantRead(generateThumbnailFn, `${OBJECTS_PREFIX}*`);
+    dataBucket.grantPut(generateThumbnailFn, `${OBJECTS_PREFIX}*`);
+    dataBucket.grantRead(generateThumbnailFn, MANIFEST_KEY);
+    dataBucket.grantPut(generateThumbnailFn, MANIFEST_KEY);
+
     const updateManifestDlq = new Queue(this, "UpdateManifestDlq", {
       enforceSSL: true,
     });
@@ -240,6 +289,7 @@ export class PdfArchiveStack extends Stack {
         memorySize: 256,
         environment: {
           DATA_BUCKET_NAME: dataBucket.bucketName,
+          GENERATE_THUMBNAIL_FUNCTION_NAME: generateThumbnailFn.functionName,
         },
         // S3 notifications invoke Lambda asynchronously; route failures (after
         // Lambda's built-in retries) to a DLQ instead of silently dropping them.
@@ -249,6 +299,8 @@ export class PdfArchiveStack extends Stack {
     dataBucket.grantRead(updateManifestFn, `${OBJECTS_PREFIX}*`); // HeadObject
     dataBucket.grantRead(updateManifestFn, MANIFEST_KEY);
     dataBucket.grantPut(updateManifestFn, MANIFEST_KEY);
+    // Fire-and-forget invoke only (decision 2) - no S3/manifest access needed.
+    generateThumbnailFn.grantInvoke(updateManifestFn);
 
     dataBucket.addEventNotification(
       EventType.OBJECT_CREATED_PUT,
