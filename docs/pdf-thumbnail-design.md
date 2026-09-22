@@ -127,6 +127,7 @@ Node.jsに実用的な純粋JSのPDFラスタライザは無いため、ネイ�
 ### 7. Web側の表示
 
 - `web/app.js`の`renderItem`で、`item.thumbnailKey`があれば`<img src="/${item.thumbnailKey}" loading="lazy">`を項目内に表示する。無ければ何も表示しない(プレースホルダー画像は追加の画像アセットが要るため用意しない)
+- **画像の読み込み失敗時**: `thumbnailKey`はあるがS3上のオブジェクトが無い・壊れている等で`<img>`の読み込みが失敗した場合、何もしなければブラウザ標準の壊れた画像アイコンが表示されてしまう。`<img>`に`onerror`ハンドラを付け、発火したら`<img>`要素自体を取り除く(結果的に「サムネイル無し」と同じ見た目になる。フォールバック画像は用意しない)。決定事項2の書き込み順序(PutObject成功後にのみ`thumbnailKey`を書く)を守っている限り通常は発生しないが、手動での`manifest.json`編集やS3側の直接操作でも起こり得るため、防御的に対応する
 - **DOM構成の変更が必要**: 現在`renderItem`は`<li class="item">`の直下にタイトル(`h2`)・属性(`dl`)・操作ボタン(`div.item-actions`)・エラー表示(`p.item-error`)を直接並べている([web/app.js](../web/app.js))。`.item`にそのまま`display: flex`を付けると、これら4つのブロックが横一列に並んでしまい、サムネイルの有無に関わらず崩れる。そのため、この4つを新しい`<div class="item-body">`でまとめて包み、`.item`は`<img class="item-thumbnail">`(あれば)と`.item-body`の2つ(または`.item-body`のみ)を子に持つ`display: flex`コンテナにする。サムネイルが無い項目は`.item-body`だけが子になるため、現行と同じ見た目になる
 - `<img>`には固定の`width`(例: 96px)とCSSの`aspect-ratio`程度の指定に留め、実際の画像サイズ(決定事項6の通りページサイズにより縦横比が変わる)は`object-fit: contain`で収める
 
