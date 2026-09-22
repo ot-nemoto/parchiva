@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import {
   GetObjectCommand,
+  type GetObjectCommandOutput,
   PutObjectCommand,
   type S3Client,
 } from "@aws-sdk/client-s3";
@@ -41,6 +42,18 @@ function thumbnailKeyFor(id: string): string {
 
 function pdfKeyFor(id: string): string {
   return `${OBJECTS_PREFIX}${id}.pdf`;
+}
+
+function isNotFound(error: unknown): boolean {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+  if (error.name === "NotFound" || error.name === "NoSuchKey") {
+    return true;
+  }
+  const metadata = (error as { $metadata?: { httpStatusCode?: number } })
+    .$metadata;
+  return metadata?.httpStatusCode === 404;
 }
 
 /**
@@ -106,9 +119,23 @@ export function createHandler(deps: GenerateThumbnailDependencies) {
       const pdfPath = join(workDir, "input.pdf");
       const jpegPath = join(workDir, "output.jpg");
 
-      const object = await deps.s3.send(
-        new GetObjectCommand({ Bucket: deps.bucket, Key: pdfKeyFor(id) }),
-      );
+      let object: GetObjectCommandOutput;
+      try {
+        object = await deps.s3.send(
+          new GetObjectCommand({ Bucket: deps.bucket, Key: pdfKeyFor(id) }),
+        );
+      } catch (error) {
+        // A concurrent delete-pdf can remove the PDF between the precheck
+        // above and this download (see docs/pdf-thumbnail-design.md decision
+        // 9) - a benign race, not a genuine failure, so it's skipped like
+        // the other ineligibility cases rather than thrown.
+        if (isNotFound(error)) {
+          const reason = "pdf object no longer exists";
+          console.log(`generate-thumbnail: skipping ${id}: ${reason}`);
+          return { id, status: "skipped", reason };
+        }
+        throw error;
+      }
       if (!object.Body) {
         throw new Error(`objects/${id}.pdf has no body`);
       }

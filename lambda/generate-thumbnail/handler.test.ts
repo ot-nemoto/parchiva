@@ -27,8 +27,10 @@ function makeEntry(
 }
 
 interface FakeOptions {
-  /** PDF GetObject fails (e.g. object missing) instead of returning a body. */
+  /** PDF GetObject fails with a genuine error (not a 404) instead of returning a body. */
   pdfGetFails?: boolean;
+  /** PDF GetObject fails with NoSuchKey, simulating a concurrent delete-pdf. */
+  pdfMissing?: boolean;
   /**
    * Before the manifest write, another writer changes manifest.json (this
    * callback returns its new content), simulating an ETag-conflict retry.
@@ -56,8 +58,13 @@ function makeFakeS3(initial: Manifest, options: FakeOptions = {}) {
       if (name === "GetObjectCommand") {
         const key = command.input.Key as string;
         if (key.endsWith(".pdf")) {
+          if (options.pdfMissing) {
+            const error = new Error("The specified key does not exist.");
+            error.name = "NoSuchKey";
+            throw error;
+          }
           if (options.pdfGetFails) {
-            throw new Error("NoSuchKey");
+            throw new Error("simulated S3 failure");
           }
           return { Body: Readable.from(Buffer.from("%PDF-1.4 fake")) };
         }
@@ -232,6 +239,24 @@ test("if downloading the PDF fails, nothing is uploaded and manifest.json is unt
 
   await assert.rejects(makeHandler(fake)({ id: ID_A }));
 
+  assert.deepEqual(fake.putThumbnails, []);
+  assert.equal(fake.manifestWrites(), 0);
+});
+
+test("if delete-pdf removes the PDF between the precheck and the download, it's skipped, not thrown (no-op invocations must not trigger Lambda retries/DLQ)", async () => {
+  const fake = makeFakeS3(manifestOf(makeEntry(ID_A)), { pdfMissing: true });
+  let rasterizeCalled = false;
+
+  const result = await makeHandler(fake, async () => {
+    rasterizeCalled = true;
+  })({ id: ID_A });
+
+  assert.deepEqual(result, {
+    id: ID_A,
+    status: "skipped",
+    reason: "pdf object no longer exists",
+  });
+  assert.equal(rasterizeCalled, false);
   assert.deepEqual(fake.putThumbnails, []);
   assert.equal(fake.manifestWrites(), 0);
 });
