@@ -168,6 +168,7 @@ jq -r '.items[] | select(.status == "confirmed" and (.thumbnailKey | not)) | "\(
 
 ```sh
 aws lambda invoke --function-name pdf-archive-generate-thumbnail \
+  --cli-binary-format raw-in-base64-out \
   --payload '{"id":"<対象のid>"}' /tmp/thumbnail-response.json
 cat /tmp/thumbnail-response.json
 ```
