@@ -67,11 +67,7 @@ function parsedTimeOrOldest(dateString) {
   return Number.isNaN(time) ? -Infinity : time;
 }
 
-function renderItem(
-  item,
-  onRemoved,
-  { bustThumbnail = false, awaitingReload = false } = {},
-) {
+function renderItem(item, onRemoved, { bustThumbnail = false } = {}) {
   const li = document.createElement("li");
   li.className = "item";
 
@@ -100,15 +96,7 @@ function renderItem(
   const regenerateButton = document.createElement("button");
   regenerateButton.type = "button";
   regenerateButton.className = "regenerate-thumbnail-btn";
-  // "reload" mode (see regenerateThumbnail/reloadThumbnail below): a prior
-  // request in this session already asked for a regeneration, so a further
-  // click re-checks this entry instead of asking again.
-  if (awaitingReload) {
-    regenerateButton.textContent = "リロード";
-    regenerateButton.dataset.mode = "reload";
-  } else {
-    regenerateButton.textContent = "生成";
-  }
+  regenerateButton.textContent = "生成";
   thumbnailColumn.appendChild(regenerateButton);
   li.appendChild(thumbnailColumn);
 
@@ -343,9 +331,12 @@ function markGenerating(thumbnailSlot) {
 // Re-fetches just this entry (not the whole page) after a regenerate request
 // and re-renders its row from the fresh data, so a visitor can check without
 // losing their scroll position or re-fetching every other PDF's thumbnail.
-// Stays in "reload" mode afterward (see renderItem's awaitingReload) since
-// generation may still not be done yet - a further click checks again rather
-// than silently falling back to requesting another regeneration.
+// The re-rendered row always starts back at "生成" (not "reload" mode): a
+// successful check is treated as done, whatever it showed. If generation
+// still isn't finished, pressing "生成" again just re-requests it (wastes a
+// redundant Ghostscript run at worst - see docs/thumbnail-regenerate-
+// design.md decision 4), so there's no need to force the visitor through
+// "reload" again first.
 async function reloadThumbnail(
   item,
   {
@@ -380,12 +371,7 @@ async function reloadThumbnail(
       onRemoved();
       return;
     }
-    li.replaceWith(
-      renderItem(fresh, onRemoved, {
-        bustThumbnail: true,
-        awaitingReload: true,
-      }),
-    );
+    li.replaceWith(renderItem(fresh, onRemoved, { bustThumbnail: true }));
   } catch (error) {
     console.error(error);
     regenerateNotice.className = "item-error";
