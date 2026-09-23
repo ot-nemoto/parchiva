@@ -104,7 +104,7 @@ function eligibility(
  * `force: true` (see docs/thumbnail-regenerate-design.md) bypasses the
  * "already has a thumbnail" check, overwriting the same S3 key and
  * invalidating it in CloudFront afterward. update-metadata invokes this way
- * when a viewer clicks "サムネイルを再取得" in the edit form.
+ * when a viewer clicks "生成" in the list (web/app.js's renderItem).
  *
  * Takes its S3 client and rasterizer as parameters (rather than module-level
  * globals) so the handler is directly testable against fakes.

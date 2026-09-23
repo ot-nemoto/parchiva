@@ -17,21 +17,28 @@ const ATTRIBUTE_LABELS = {
   publishedDate: "公開日",
 };
 
+/** Fetches manifest.json and returns its raw items array (any status) - callers filter as needed. */
+async function fetchManifestItems() {
+  const response = await fetch("/manifest.json", { cache: "no-store" });
+  if (!response.ok) {
+    throw new Error(`manifest.json fetch failed: ${response.status}`);
+  }
+  const manifest = await response.json();
+  if (!Array.isArray(manifest.items)) {
+    throw new Error("manifest.json has no items array");
+  }
+  return manifest.items;
+}
+
 async function main() {
   const list = document.getElementById("list");
   const status = document.getElementById("status");
 
   let items;
   try {
-    const response = await fetch("/manifest.json", { cache: "no-store" });
-    if (!response.ok) {
-      throw new Error(`manifest.json fetch failed: ${response.status}`);
-    }
-    const manifest = await response.json();
-    if (!Array.isArray(manifest.items)) {
-      throw new Error("manifest.json has no items array");
-    }
-    items = manifest.items.filter((item) => item.status === "confirmed");
+    items = (await fetchManifestItems()).filter(
+      (item) => item.status === "confirmed",
+    );
   } catch (error) {
     console.error(error);
     showStatus(
@@ -373,17 +380,11 @@ async function reloadThumbnail(
   regenerateButton.textContent = "確認中…";
   regenerateNotice.hidden = true;
   try {
-    const response = await fetch("/manifest.json", { cache: "no-store" });
-    if (!response.ok) {
-      throw new Error(`manifest.json fetch failed: ${response.status}`);
-    }
-    const manifest = await response.json();
-    const fresh = Array.isArray(manifest.items)
-      ? manifest.items.find(
-          (candidate) =>
-            candidate.id === item.id && candidate.status === "confirmed",
-        )
-      : undefined;
+    const items = await fetchManifestItems();
+    const fresh = items.find(
+      (candidate) =>
+        candidate.id === item.id && candidate.status === "confirmed",
+    );
     if (!fresh) {
       // Deleted elsewhere in the meantime.
       li.remove();

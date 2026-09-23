@@ -48,13 +48,20 @@ export function makeFakeCloudFront(
     onSend?: (commandName: string) => void;
   } = {},
 ) {
-  const invalidations: Array<{ distributionId: string; paths: string[] }> = [];
+  const invalidations: Array<{
+    distributionId: string;
+    callerReference: string;
+    paths: string[];
+  }> = [];
   const cloudfront = {
     send: async (command: {
       constructor: { name: string };
       input: {
         DistributionId?: string;
-        InvalidationBatch?: { Paths?: { Items?: string[] } };
+        InvalidationBatch?: {
+          CallerReference?: string;
+          Paths?: { Items?: string[] };
+        };
       };
     }) => {
       options.onSend?.(command.constructor.name);
@@ -68,6 +75,8 @@ export function makeFakeCloudFront(
       }
       invalidations.push({
         distributionId: command.input.DistributionId as string,
+        callerReference: command.input.InvalidationBatch
+          ?.CallerReference as string,
         paths: command.input.InvalidationBatch?.Paths?.Items ?? [],
       });
       return {};

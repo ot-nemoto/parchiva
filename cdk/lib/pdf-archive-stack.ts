@@ -556,13 +556,14 @@ export class PdfArchiveStack extends Stack {
       updateMetadataFn,
     );
 
-    // delete-pdf reads this at runtime (see DISTRIBUTION_ID_PARAMETER_NAME in
-    // config.ts for why it can't be passed in directly).
+    // delete-pdf and generate-thumbnail read this at runtime (see
+    // DISTRIBUTION_ID_PARAMETER_NAME in config.ts for why it can't be passed
+    // in directly).
     new StringParameter(this, "DistributionIdParameter", {
       parameterName: DISTRIBUTION_ID_PARAMETER_NAME,
       stringValue: distribution.distributionId,
       description:
-        "CloudFront distribution ID, read by delete-pdf to invalidate cached PDFs.",
+        "CloudFront distribution ID, read by delete-pdf and generate-thumbnail to invalidate cached objects.",
     });
 
     new CfnOutput(this, "DistributionDomainName", {

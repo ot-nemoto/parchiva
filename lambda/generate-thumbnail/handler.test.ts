@@ -211,9 +211,11 @@ test("force: true regenerates an already-generated thumbnail and invalidates its
   assert.deepEqual(fake.putThumbnails, [
     { key: `objects/${ID_A}-thumb.jpg`, contentType: "image/jpeg" },
   ]);
-  assert.deepEqual(cf.invalidations, [
-    { distributionId: "DIST123", paths: [`/objects/${ID_A}-thumb.jpg`] },
-  ]);
+  assert.equal(cf.invalidations.length, 1);
+  assert.equal(cf.invalidations[0].distributionId, "DIST123");
+  assert.deepEqual(cf.invalidations[0].paths, [`/objects/${ID_A}-thumb.jpg`]);
+  // The reference includes a timestamp, so only its prefix is deterministic.
+  assert.match(cf.invalidations[0].callerReference, new RegExp(`^${ID_A}-`));
 });
 
 test("force: true on an entry with no existing thumbnail generates normally without invalidating (nothing was ever cached at that URL)", async () => {
