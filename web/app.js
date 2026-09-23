@@ -75,14 +75,45 @@ function renderItem(
   const li = document.createElement("li");
   li.className = "item";
 
+  // Always present (unlike the original decision 7 of docs/pdf-thumbnail-
+  // design.md, which only added this column when a thumbnail existed): the
+  // generate/reload button (below) needs a place to live even for an entry
+  // that has no thumbnail yet, per docs/thumbnail-regenerate-design.md
+  // decision 6.
+  const thumbnailColumn = document.createElement("div");
+  thumbnailColumn.className = "item-thumbnail-column";
+  const thumbnailSlot = document.createElement("div");
+  thumbnailSlot.className = "item-thumbnail-slot";
   if (item.thumbnailKey) {
-    li.appendChild(renderThumbnail(item.thumbnailKey, { bust: bustThumbnail }));
+    thumbnailSlot.appendChild(
+      renderThumbnail(item.thumbnailKey, { bust: bustThumbnail }),
+    );
   }
+  thumbnailColumn.appendChild(thumbnailSlot);
 
-  // Everything but the thumbnail lives in one wrapper: .item becomes a flex
-  // row of at most 2 children (thumbnail + body) - see decision 7 of
-  // docs/pdf-thumbnail-design.md for why this can't just be 4 direct
-  // children of .item.
+  // Independent of editing/saving (see docs/thumbnail-regenerate-design.md
+  // decision 6): a standalone action here, like delete, rather than living
+  // inside the edit form - it fires immediately and isn't undone by
+  // "キャンセル", which placing it next to save/cancel would have implied.
+  // Placed under the thumbnail (not in .item-actions) so it reads as acting
+  // on the image right above it, whether or not one exists yet.
+  const regenerateButton = document.createElement("button");
+  regenerateButton.type = "button";
+  regenerateButton.className = "regenerate-thumbnail-btn";
+  // "reload" mode (see regenerateThumbnail/reloadThumbnail below): a prior
+  // request in this session already asked for a regeneration, so a further
+  // click re-checks this entry instead of asking again.
+  if (awaitingReload) {
+    regenerateButton.textContent = "リロード";
+    regenerateButton.dataset.mode = "reload";
+  } else {
+    regenerateButton.textContent = "生成";
+  }
+  thumbnailColumn.appendChild(regenerateButton);
+  li.appendChild(thumbnailColumn);
+
+  // Everything else lives in one wrapper: .item becomes a flex row of the
+  // thumbnail column + body.
   const body = document.createElement("div");
   body.className = "item-body";
   li.appendChild(body);
@@ -120,24 +151,6 @@ function renderItem(
   editButton.textContent = "編集";
   actions.appendChild(editButton);
 
-  // Independent of editing/saving (see docs/thumbnail-regenerate-design.md
-  // decision 6): a standalone action here, like delete, rather than living
-  // inside the edit form - it fires immediately and isn't undone by
-  // "キャンセル", which placing it next to save/cancel would have implied.
-  const regenerateButton = document.createElement("button");
-  regenerateButton.type = "button";
-  regenerateButton.className = "regenerate-thumbnail-btn";
-  // "reload" mode (see regenerateThumbnail/reloadThumbnail below): a prior
-  // request in this session already asked for a regeneration, so a further
-  // click re-checks this entry instead of asking again.
-  if (awaitingReload) {
-    regenerateButton.textContent = "サムネイルを再読み込み";
-    regenerateButton.dataset.mode = "reload";
-  } else {
-    regenerateButton.textContent = "サムネイルを再取得";
-  }
-  actions.appendChild(regenerateButton);
-
   // Kept at the far end of the row (see .item-delete) so it isn't easy to hit
   // by accident next to the links.
   const deleteButton = document.createElement("button");
@@ -167,6 +180,7 @@ function renderItem(
       deleteButton,
       regenerateButton,
       regenerateNotice,
+      thumbnailSlot,
       onRemoved,
     };
     if (regenerateButton.dataset.mode === "reload") {
@@ -259,6 +273,7 @@ async function regenerateThumbnail(
     deleteButton,
     regenerateButton,
     regenerateNotice,
+    thumbnailSlot,
     onRemoved,
   },
 ) {
@@ -285,12 +300,15 @@ async function regenerateThumbnail(
     }
     regenerateNotice.className = "item-notice";
     regenerateNotice.textContent =
-      "リクエストしました。数秒〜数十秒後に、下のボタンでこの項目だけ確認できます。";
+      "リクエストしました。数秒〜数十秒後に「リロード」で確認できます。";
     regenerateNotice.hidden = false;
+    // Visually marks the thumbnail as being (re)generated, until the next
+    // reload click looks again - see markGenerating below.
+    markGenerating(thumbnailSlot);
     // Swap into "reload" mode (see reloadThumbnail below) instead of
     // resetting back to this same label - a further click should check
     // whether it's done, not ask again.
-    regenerateButton.textContent = "サムネイルを再読み込み";
+    regenerateButton.textContent = "リロード";
     regenerateButton.dataset.mode = "reload";
     editButton.disabled = false;
     deleteButton.disabled = false;
@@ -299,13 +317,27 @@ async function regenerateThumbnail(
   } catch (error) {
     console.error(error);
     regenerateNotice.className = "item-error";
-    regenerateNotice.textContent = `再取得のリクエストに失敗しました(${error.message})。もう一度お試しください。`;
+    regenerateNotice.textContent = `生成のリクエストに失敗しました(${error.message})。もう一度お試しください。`;
     regenerateNotice.hidden = false;
   }
   editButton.disabled = false;
   deleteButton.disabled = false;
   regenerateButton.disabled = false;
-  regenerateButton.textContent = "サムネイルを再取得";
+  regenerateButton.textContent = "生成";
+}
+
+// Dims the current thumbnail (or, if there isn't one yet, the empty slot)
+// and overlays a "生成中…" label, so a click on "生成" gives some visible
+// feedback beyond the button's own label change. Purely a "you asked and
+// haven't checked yet" indicator, not a report of actual backend progress
+// (which this UI has no way to observe) - it's cleared by re-rendering the
+// row (reloadThumbnail), not by a timer or a completion signal.
+function markGenerating(thumbnailSlot) {
+  thumbnailSlot.classList.add("generating");
+  const label = document.createElement("div");
+  label.className = "item-thumbnail-generating-label";
+  label.textContent = "生成中…";
+  thumbnailSlot.appendChild(label);
 }
 
 // Re-fetches just this entry (not the whole page) after a regenerate request
@@ -329,6 +361,7 @@ async function reloadThumbnail(
   deleteButton.disabled = true;
   regenerateButton.disabled = true;
   regenerateButton.textContent = "確認中…";
+  regenerateNotice.hidden = true;
   try {
     const response = await fetch("/manifest.json", { cache: "no-store" });
     if (!response.ok) {
@@ -361,7 +394,7 @@ async function reloadThumbnail(
     editButton.disabled = false;
     deleteButton.disabled = false;
     regenerateButton.disabled = false;
-    regenerateButton.textContent = "サムネイルを再読み込み";
+    regenerateButton.textContent = "リロード";
   }
 }
 
