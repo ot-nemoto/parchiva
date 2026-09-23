@@ -81,14 +81,26 @@ async function handleRequest(
   const distributionId = await getDistributionId();
 
   await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: entry.key }));
+  // A thumbnail may not exist yet (still generating, or generation failed) -
+  // see docs/pdf-thumbnail-design.md decision 9.
+  if (entry.thumbnailKey) {
+    await s3.send(
+      new DeleteObjectCommand({ Bucket: bucket, Key: entry.thumbnailKey }),
+    );
+  }
 
-  // Same validated key as the delete above, so they can't point at different objects.
+  // Same validated keys as the delete(s) above, so they can't point at
+  // different objects. Both paths are invalidated in the one call.
+  const paths = [`/${entry.key}`];
+  if (entry.thumbnailKey) {
+    paths.push(`/${entry.thumbnailKey}`);
+  }
   await cloudfront.send(
     new CreateInvalidationCommand({
       DistributionId: distributionId,
       InvalidationBatch: {
         CallerReference: `${id}-${Date.now()}`,
-        Paths: { Quantity: 1, Items: [`/${entry.key}`] },
+        Paths: { Quantity: paths.length, Items: paths },
       },
     }),
   );

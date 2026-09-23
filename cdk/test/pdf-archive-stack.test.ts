@@ -746,3 +746,144 @@ test("objects/* returns a permissive CORS response header policy allowing cross-
     }),
   );
 });
+
+test("generate-thumbnail is sized for Ghostscript on large PDFs: bigger memory/timeout/storage, pinned arm64 architecture and the Ghostscript layer", () => {
+  const template = synthTemplate();
+
+  const functions = Object.entries(
+    template.findResources("AWS::Lambda::Function"),
+  );
+  const [, fn] =
+    functions.find(([id]) => id.startsWith("GenerateThumbnailFunction")) ?? [];
+  assert.ok(fn, "expected the generate-thumbnail function");
+
+  assert.equal(fn.Properties.MemorySize, 1536);
+  assert.equal(fn.Properties.Timeout, 180);
+  assert.equal(fn.Properties.EphemeralStorage.Size, 2048);
+  assert.deepEqual(fn.Properties.Architectures, ["arm64"]);
+  assert.equal(fn.Properties.Layers.length, 1);
+  assert.match(
+    JSON.stringify(fn.Properties.Layers[0]),
+    /layer:ghostscript-arm64:/,
+  );
+});
+
+test("generate-thumbnail can read/write objects/* and manifest.json (plus its own DLQ) only - never delete, and no CloudFront/SSM access", () => {
+  const template = synthTemplate();
+
+  const policies = Object.entries(template.findResources("AWS::IAM::Policy"));
+  const [, policy] =
+    policies.find(([id]) => id.startsWith("GenerateThumbnailFunction")) ?? [];
+  assert.ok(policy, "expected generate-thumbnail's IAM policy");
+
+  const statements = policyStatements(policy);
+  for (const statement of statements) {
+    const actions = [statement.Action].flat();
+    assert.ok(
+      actions.every((action) => /^(s3:(Get|List|Put|Abort)|sqs:)/.test(action)),
+      `only S3 read/write or SQS (DLQ) actions are expected, got ${actions}`,
+    );
+  }
+  assert.ok(
+    !statements.some((statement) =>
+      grantsAction(statement, /^s3:DeleteObject/),
+    ),
+    "must not be able to delete anything",
+  );
+
+  // grantRead()/grantPut() are called once for objects/* and once for
+  // manifest.json; CDK does not merge these into a single statement per
+  // action, so read (and write) access is spread across multiple
+  // statements - assert on the combined resources rather than assuming
+  // exactly one statement per action.
+  const reads = statements.filter((statement) =>
+    grantsAction(statement, /^s3:GetObject/),
+  );
+  assert.ok(reads.length > 0, "expected at least one read statement");
+  const readResources = JSON.stringify(reads.map((s) => s.Resource));
+  assert.match(readResources, /manifest\.json/);
+  assert.match(readResources, /\/objects\/\*/);
+
+  const writes = statements.filter((statement) =>
+    grantsAction(statement, /^s3:PutObject/),
+  );
+  assert.ok(writes.length > 0, "expected at least one write statement");
+  const writeResources = JSON.stringify(writes.map((s) => s.Resource));
+  assert.match(writeResources, /manifest\.json/);
+  assert.match(writeResources, /\/objects\/\*/);
+});
+
+test("generate-thumbnail has no Function URL and isn't reachable through CloudFront - only update-manifest (or a manual invoke) can call it", () => {
+  const template = synthTemplate();
+
+  const functionUrls = template.findResources("AWS::Lambda::Url");
+  for (const url of Object.values(functionUrls)) {
+    assert.doesNotMatch(
+      JSON.stringify(url.Properties.TargetFunctionArn),
+      /GenerateThumbnailFunction/,
+      "generate-thumbnail must not have a Function URL",
+    );
+  }
+
+  const [distribution] = Object.values(
+    template.findResources("AWS::CloudFront::Distribution"),
+  );
+  const config = distribution.Properties.DistributionConfig;
+  const allOrigins = JSON.stringify(config.Origins);
+  assert.doesNotMatch(allOrigins, /GenerateThumbnailFunction/);
+});
+
+test("update-manifest is granted lambda:InvokeFunction on generate-thumbnail only, and passes its function name via an env var", () => {
+  const template = synthTemplate();
+
+  const functions = template.findResources("AWS::Lambda::Function");
+  const [updateManifestId] = Object.keys(functions).filter((id) =>
+    id.startsWith("UpdateManifestFunction"),
+  );
+  const [, updateManifestFn] =
+    Object.entries(functions).find(([id]) => id === updateManifestId) ?? [];
+  assert.ok(updateManifestFn);
+  assert.match(
+    JSON.stringify(
+      updateManifestFn.Properties.Environment.Variables
+        .GENERATE_THUMBNAIL_FUNCTION_NAME,
+    ),
+    /GenerateThumbnailFunction/,
+  );
+
+  const policies = Object.entries(template.findResources("AWS::IAM::Policy"));
+  const [, policy] =
+    policies.find(([id]) => id.startsWith("UpdateManifestFunction")) ?? [];
+  assert.ok(policy, "expected update-manifest's IAM policy");
+
+  const invokeStatements = policyStatements(policy).filter((statement) =>
+    grantsAction(statement, /^lambda:InvokeFunction$/),
+  );
+  assert.equal(invokeStatements.length, 1);
+  assert.match(
+    JSON.stringify(invokeStatements[0].Resource),
+    /GenerateThumbnailFunction/,
+  );
+  // Nothing else (S3/manifest access) should be able to invoke a Lambda.
+  for (const [id, otherPolicy] of policies) {
+    if (id.startsWith("UpdateManifestFunction")) continue;
+    for (const statement of policyStatements(otherPolicy)) {
+      assert.ok(
+        !grantsAction(statement, /^lambda:Invoke/),
+        `${id} must not be granted lambda:Invoke*`,
+      );
+    }
+  }
+});
+
+test("S3 still notifies only update-manifest on objects/*.pdf uploads - generate-thumbnail is reached via update-manifest's invoke, not a second S3 notification", () => {
+  const template = synthTemplate();
+
+  const notifications = template.findResources("Custom::S3BucketNotifications");
+  const [notification] = Object.values(notifications);
+  const config = JSON.stringify(
+    notification.Properties.NotificationConfiguration,
+  );
+  assert.match(config, /UpdateManifestFunction/);
+  assert.doesNotMatch(config, /GenerateThumbnailFunction/);
+});

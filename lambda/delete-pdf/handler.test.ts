@@ -191,6 +191,42 @@ test("deletes the S3 object, invalidates its CloudFront path, then removes only 
   ]);
 });
 
+test("also deletes the thumbnail and invalidates its path in the same call, when the entry has one", async () => {
+  const fakes = makeFakes({
+    version: 1,
+    items: [
+      makeEntry(ID_A, { thumbnailKey: `objects/${ID_A}-thumb.jpg` }),
+      makeEntry(ID_B),
+    ],
+  });
+
+  const result = await makeHandler(fakes)(makeEvent());
+
+  assert.equal((result as { statusCode: number }).statusCode, 200);
+  assert.deepEqual(fakes.deletedKeys, [
+    `objects/${ID_A}.pdf`,
+    `objects/${ID_A}-thumb.jpg`,
+  ]);
+  assert.deepEqual(fakes.invalidatedPaths, [
+    `/objects/${ID_A}.pdf`,
+    `/objects/${ID_A}-thumb.jpg`,
+  ]);
+  assert.equal(
+    fakes.calls.filter((call) => call === "CreateInvalidationCommand").length,
+    1,
+    "both paths must be invalidated in a single call",
+  );
+});
+
+test("an entry without a thumbnail deletes and invalidates only the PDF (no change from before thumbnails existed)", async () => {
+  const fakes = makeFakes(twoEntries());
+
+  await makeHandler(fakes)(makeEvent());
+
+  assert.deepEqual(fakes.deletedKeys, [`objects/${ID_A}.pdf`]);
+  assert.deepEqual(fakes.invalidatedPaths, [`/objects/${ID_A}.pdf`]);
+});
+
 test("accepts a content-type with parameters and a base64-encoded body", async () => {
   const fakes = makeFakes(twoEntries());
   const body = Buffer.from(JSON.stringify({ id: ID_A })).toString("base64");

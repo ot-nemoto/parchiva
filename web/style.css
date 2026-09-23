@@ -84,9 +84,27 @@ main {
 }
 
 .item {
+  display: flex;
+  gap: 1rem;
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 1rem 1.25rem;
+}
+
+.item-thumbnail {
+  flex-shrink: 0;
+  width: 96px;
+  height: 128px;
+  object-fit: contain;
+  background: var(--accent-tint);
+  border-radius: 4px;
+}
+
+.item-body {
+  /* Without this, a long title/description can't shrink below its intrinsic
+     width inside the flex row and pushes the thumbnail out instead of wrapping. */
+  min-width: 0;
+  flex: 1;
 }
 
 .item-title {

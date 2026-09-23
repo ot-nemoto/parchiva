@@ -15,6 +15,8 @@ export interface ManifestEntry {
   size?: number;
   createdAt: string;
   confirmedAt?: string;
+  /** objects/{id}-thumb.jpg once generate-thumbnail has produced it; absent otherwise (see docs/pdf-thumbnail-design.md). */
+  thumbnailKey?: string;
 }
 
 export interface Manifest {
