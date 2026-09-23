@@ -67,7 +67,11 @@ function parsedTimeOrOldest(dateString) {
   return Number.isNaN(time) ? -Infinity : time;
 }
 
-function renderItem(item, onRemoved, { bustThumbnail = false } = {}) {
+function renderItem(
+  item,
+  onRemoved,
+  { bustThumbnail = false, awaitingReload = false } = {},
+) {
   const li = document.createElement("li");
   li.className = "item";
 
@@ -85,6 +89,12 @@ function renderItem(item, onRemoved, { bustThumbnail = false } = {}) {
       renderThumbnail(item.thumbnailKey, { bust: bustThumbnail }),
     );
   }
+  // Set by reloadThumbnail when a check found no thumbnailKey yet (only
+  // detectable for a first-time generation - see reloadThumbnail for why a
+  // regenerate of an existing one can't be detected the same way).
+  if (awaitingReload) {
+    markGenerating(thumbnailSlot);
+  }
   thumbnailColumn.appendChild(thumbnailSlot);
 
   // Independent of editing/saving (see docs/thumbnail-regenerate-design.md
@@ -96,7 +106,12 @@ function renderItem(item, onRemoved, { bustThumbnail = false } = {}) {
   const regenerateButton = document.createElement("button");
   regenerateButton.type = "button";
   regenerateButton.className = "regenerate-thumbnail-btn";
-  regenerateButton.textContent = "生成";
+  if (awaitingReload) {
+    regenerateButton.textContent = "リロード";
+    regenerateButton.dataset.mode = "reload";
+  } else {
+    regenerateButton.textContent = "生成";
+  }
   thumbnailColumn.appendChild(regenerateButton);
   li.appendChild(thumbnailColumn);
 
@@ -331,12 +346,16 @@ function markGenerating(thumbnailSlot) {
 // Re-fetches just this entry (not the whole page) after a regenerate request
 // and re-renders its row from the fresh data, so a visitor can check without
 // losing their scroll position or re-fetching every other PDF's thumbnail.
-// The re-rendered row always starts back at "生成" (not "reload" mode): a
-// successful check is treated as done, whatever it showed. If generation
-// still isn't finished, pressing "生成" again just re-requests it (wastes a
-// redundant Ghostscript run at worst - see docs/thumbnail-regenerate-
-// design.md decision 4), so there's no need to force the visitor through
-// "reload" again first.
+//
+// Whether to go back to "生成" or stay at "リロード" is decided from
+// `thumbnailKey`'s presence: reliable for a first-time generation (it starts
+// unset and is only written once generate-thumbnail succeeds), but NOT for
+// regenerating an entry that already had one - the key never changes (docs/
+// thumbnail-regenerate-design.md decision 4), so `thumbnailKey` is already
+// present before the new image is actually ready, and there's no version/
+// timestamp in manifest.json to tell old from new. For that case this will
+// switch back to "生成" right away even if generation is still in progress;
+// pressing "生成" again is still harmless (just re-requests it).
 async function reloadThumbnail(
   item,
   {
@@ -371,7 +390,12 @@ async function reloadThumbnail(
       onRemoved();
       return;
     }
-    li.replaceWith(renderItem(fresh, onRemoved, { bustThumbnail: true }));
+    li.replaceWith(
+      renderItem(fresh, onRemoved, {
+        bustThumbnail: true,
+        awaitingReload: !fresh.thumbnailKey,
+      }),
+    );
   } catch (error) {
     console.error(error);
     regenerateNotice.className = "item-error";
