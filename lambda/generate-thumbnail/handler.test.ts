@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { test } from "node:test";
+import type { CloudFrontClient } from "@aws-sdk/client-cloudfront";
 import type { S3Client } from "@aws-sdk/client-s3";
 import { PDF_CONTENT_TYPE } from "../../cdk/lib/config";
 import type { Manifest, ManifestEntry } from "../common/manifest";
@@ -119,6 +120,41 @@ function makeFakeS3(initial: Manifest, options: FakeOptions = {}) {
   };
 }
 
+interface CloudFrontFakeOptions {
+  /** CreateInvalidation fails (to exercise the "not caught, throws" behavior). */
+  invalidationFails?: boolean;
+}
+
+/** Fake CloudFrontClient covering CreateInvalidation only. */
+function makeFakeCloudFront(options: CloudFrontFakeOptions = {}) {
+  const invalidations: Array<{ distributionId: string; paths: string[] }> = [];
+  const cloudfront = {
+    send: async (command: {
+      constructor: { name: string };
+      input: {
+        DistributionId?: string;
+        InvalidationBatch?: { Paths?: { Items?: string[] } };
+      };
+    }) => {
+      if (command.constructor.name !== "CreateInvalidationCommand") {
+        throw new Error(
+          `unexpected CloudFront command ${command.constructor.name}`,
+        );
+      }
+      if (options.invalidationFails) {
+        throw new Error("simulated CloudFront failure");
+      }
+      invalidations.push({
+        distributionId: command.input.DistributionId as string,
+        paths: command.input.InvalidationBatch?.Paths?.Items ?? [],
+      });
+      return {};
+    },
+  } as unknown as CloudFrontClient;
+
+  return { cloudfront, invalidations };
+}
+
 function makeHandler(
   fake: ReturnType<typeof makeFakeS3>,
   rasterize: (input: string, output: string) => Promise<void> = async (
@@ -127,8 +163,15 @@ function makeHandler(
   ) => {
     await writeFile(output, Buffer.from("fake jpeg bytes"));
   },
+  cloudfrontFake: ReturnType<typeof makeFakeCloudFront> = makeFakeCloudFront(),
 ) {
-  return createHandler({ s3: fake.s3, bucket: "bucket", rasterize });
+  return createHandler({
+    s3: fake.s3,
+    cloudfront: cloudfrontFake.cloudfront,
+    bucket: "bucket",
+    rasterize,
+    getDistributionId: async () => "DIST123",
+  });
 }
 
 function manifestOf(...items: ManifestEntry[]): Manifest {
@@ -182,6 +225,106 @@ test("an already-generated thumbnail is skipped without downloading/rasterizing 
   });
   assert.equal(rasterizeCalled, false);
   assert.equal(fake.manifestWrites(), 0);
+});
+
+test("force: true regenerates an already-generated thumbnail and invalidates its CloudFront path", async () => {
+  const fake = makeFakeS3(
+    manifestOf(makeEntry(ID_A, { thumbnailKey: `objects/${ID_A}-thumb.jpg` })),
+  );
+  const cf = makeFakeCloudFront();
+
+  const result = await makeHandler(
+    fake,
+    undefined,
+    cf,
+  )({
+    id: ID_A,
+    force: true,
+  });
+
+  assert.deepEqual(result, { id: ID_A, status: "generated" });
+  assert.deepEqual(fake.putThumbnails, [
+    { key: `objects/${ID_A}-thumb.jpg`, contentType: "image/jpeg" },
+  ]);
+  assert.deepEqual(cf.invalidations, [
+    { distributionId: "DIST123", paths: [`/objects/${ID_A}-thumb.jpg`] },
+  ]);
+});
+
+test("force: true on an entry with no existing thumbnail generates normally without invalidating (nothing was ever cached at that URL)", async () => {
+  const fake = makeFakeS3(manifestOf(makeEntry(ID_A)));
+  const cf = makeFakeCloudFront();
+
+  const result = await makeHandler(
+    fake,
+    undefined,
+    cf,
+  )({
+    id: ID_A,
+    force: true,
+  });
+
+  assert.deepEqual(result, { id: ID_A, status: "generated" });
+  assert.deepEqual(cf.invalidations, []);
+});
+
+test("force is ignored unless it's exactly true", async () => {
+  const fake = makeFakeS3(
+    manifestOf(makeEntry(ID_A, { thumbnailKey: `objects/${ID_A}-thumb.jpg` })),
+  );
+  let rasterizeCalled = false;
+
+  const result = await makeHandler(fake, async () => {
+    rasterizeCalled = true;
+  })({ id: ID_A, force: "true" });
+
+  assert.deepEqual(result, {
+    id: ID_A,
+    status: "skipped",
+    reason: "thumbnail already exists",
+  });
+  assert.equal(rasterizeCalled, false);
+});
+
+test("force: true still refuses a pending entry or a key mismatch (defense against a wrong manual invoke)", async () => {
+  const pending = makeFakeS3(
+    manifestOf(makeEntry(ID_A, { status: "pending" })),
+  );
+  const pendingResult = await makeHandler(pending)({ id: ID_A, force: true });
+  assert.deepEqual(pendingResult, {
+    id: ID_A,
+    status: "skipped",
+    reason: "pdf is not confirmed yet",
+  });
+
+  const mismatched = makeFakeS3(
+    manifestOf(makeEntry(ID_A, { key: "objects/hand-edited.pdf" })),
+  );
+  const mismatchedResult = await makeHandler(mismatched)({
+    id: ID_A,
+    force: true,
+  });
+  assert.deepEqual(mismatchedResult, {
+    id: ID_A,
+    status: "skipped",
+    reason: "manifest entry's key does not match its id",
+  });
+});
+
+test("if the CloudFront invalidation fails, the handler throws (lands in the DLQ) even though the thumbnail was saved", async () => {
+  const fake = makeFakeS3(
+    manifestOf(makeEntry(ID_A, { thumbnailKey: `objects/${ID_A}-thumb.jpg` })),
+  );
+  const cf = makeFakeCloudFront({ invalidationFails: true });
+
+  await assert.rejects(
+    makeHandler(fake, undefined, cf)({ id: ID_A, force: true }),
+  );
+
+  // The overwrite itself already succeeded before the invalidation ran.
+  assert.deepEqual(fake.putThumbnails, [
+    { key: `objects/${ID_A}-thumb.jpg`, contentType: "image/jpeg" },
+  ]);
 });
 
 test("an unknown id is skipped, not thrown (no-op invocations must not trigger Lambda retries/DLQ)", async () => {

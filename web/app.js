@@ -282,6 +282,19 @@ function renderEditForm(item, onRemoved) {
   descriptionInput.value = current.description;
   form.appendChild(createField("説明", descriptionInput));
 
+  const thumbnailActions = document.createElement("div");
+  thumbnailActions.className = "thumbnail-actions";
+  const regenerateButton = document.createElement("button");
+  regenerateButton.type = "button";
+  regenerateButton.className = "regenerate-thumbnail-btn";
+  regenerateButton.textContent = "サムネイルを再取得";
+  thumbnailActions.appendChild(regenerateButton);
+  form.appendChild(thumbnailActions);
+
+  const regenerateNotice = document.createElement("p");
+  regenerateNotice.hidden = true;
+  form.appendChild(regenerateNotice);
+
   const actions = document.createElement("div");
   actions.className = "form-actions";
   const saveButton = document.createElement("button");
@@ -315,6 +328,43 @@ function renderEditForm(item, onRemoved) {
 
   cancelButton.addEventListener("click", () => {
     li.replaceWith(renderItem(item, onRemoved));
+  });
+
+  // Independent of the save/cancel form actions below: fires immediately on
+  // click, doesn't touch title/tags/description (so it can't lose unsaved
+  // edits), and leaves the form open. Generation itself is asynchronous, so
+  // this only reports whether the request was accepted (see docs/thumbnail-
+  // regenerate-design.md decision 6).
+  regenerateButton.addEventListener("click", async () => {
+    regenerateButton.disabled = true;
+    regenerateButton.textContent = "リクエスト中…";
+    regenerateNotice.hidden = true;
+    try {
+      const { ok, status, body } = await postJson("/api/update-metadata", {
+        id: item.id,
+        regenerateThumbnail: true,
+      });
+      if (isNoSuchPdf(status, body)) {
+        li.remove();
+        onRemoved();
+        return;
+      }
+      if (!ok) {
+        throw new Error(body.message || `HTTP ${status}`);
+      }
+      regenerateNotice.className = "item-notice";
+      regenerateNotice.textContent =
+        "リクエストしました。数秒〜数十秒後に再読み込みしてください。";
+      regenerateNotice.hidden = false;
+    } catch (caught) {
+      console.error(caught);
+      regenerateNotice.className = "item-error";
+      regenerateNotice.textContent = `再取得のリクエストに失敗しました(${caught.message})。もう一度お試しください。`;
+      regenerateNotice.hidden = false;
+    } finally {
+      regenerateButton.disabled = false;
+      regenerateButton.textContent = "サムネイルを再取得";
+    }
   });
 
   form.addEventListener("submit", async (event) => {

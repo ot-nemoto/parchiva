@@ -193,6 +193,12 @@ main {
   color: var(--danger);
 }
 
+.item-notice {
+  margin: 0.5rem 0 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
 /* upload.html */
 
 .upload-form,
@@ -392,6 +398,25 @@ main {
 }
 
 .cancel-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.regenerate-thumbnail-btn {
+  padding: 0;
+  font: inherit;
+  font-weight: 600;
+  color: var(--accent);
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+.regenerate-thumbnail-btn:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.regenerate-thumbnail-btn:disabled {
   opacity: 0.6;
   cursor: default;
 }

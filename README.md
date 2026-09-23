@@ -156,6 +156,8 @@ PDFをアップロードすると、1ページ目のサムネイル画像(JPEG)�
 
 生成に失敗した場合(壊れたPDF等)や、この機能を追加する前にアップロード済みのPDFにはサムネイルが付かない。自動でのリトライ・一括処理は行わないため、必要な場合は対象PDFのidを指定して手動で再実行する。
 
+**1件だけ取り直したい場合は、一覧の「編集」を開いて「サムネイルを再取得」を押す方が手軽**(既にサムネイルがあるエントリでも上書きで取り直せる。設計の詳細は[docs/thumbnail-regenerate-design.md](docs/thumbnail-regenerate-design.md)を参照)。以下のCLI手順は、複数件をまとめて処理したい場合や、Web UIにアクセスできない状況向け。
+
 **1. サムネイルが無い`confirmed`エントリのidを確認する**
 
 ```sh
@@ -174,6 +176,8 @@ cat /tmp/thumbnail-response.json
 ```
 
 `{"id": "...", "status": "generated"}`が返れば成功。`"status": "skipped"`の場合は同時に返る`reason`で理由を確認する(既に生成済み・`confirmed`でない・idが存在しない、のいずれか)。それ以外(タイムアウト等)はエラーとして`errorMessage`が返る。
+
+既にサムネイルがあるエントリを上書きで取り直したい場合は、`--payload`に`"force":true`を加える(`'{"id":"<対象のid>","force":true}'`)。`force`を付けないと、既にサムネイルがあるエントリは(idempotency維持のため)何もせず`"status": "skipped"`が返る。
 
 ## サイトへのアクセス
 
@@ -275,7 +279,7 @@ aws sqs receive-message --queue-url "$UPDATE_MANIFEST_DLQ_URL" --max-number-of-m
 
 `update-manifest`のメッセージは、`requestPayload`から対象のS3オブジェクトキーを確認できる。原因を解消した後、対象の`pending`エントリはそのオブジェクトが実在すれば`cleanup-pending`の手動実行で`confirmed`に自己修復される(下記参照)。
 
-`generate-thumbnail`のメッセージは、`requestPayload`に`{"id": "..."}`が入っている。原因を解消した後、上記「サムネイルを生成する」の手順2で対象idを手動invokeし直す。
+`generate-thumbnail`のメッセージは、`requestPayload`に`{"id": "..."}`(編集画面の「サムネイルを再取得」やCLIでの強制再取得からの場合は`{"id": "...", "force": true}`)が入っている。原因を解消した後、上記「サムネイルを生成する」の手順2で対象idを手動invokeし直す。
 
 いずれも確認後、不要なメッセージは`aws sqs purge-queue --queue-url "<対象のDLQ_URL>"`で削除できる。
 

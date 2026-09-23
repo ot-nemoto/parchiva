@@ -604,7 +604,7 @@ test("delete-pdf may delete only under objects/ (never manifest.json), and no ot
   }
 });
 
-test("update-metadata can only read and write manifest.json (no PDFs, CloudFront or SSM)", () => {
+test("update-metadata can only read and write manifest.json (no PDFs, CloudFront or SSM), plus invoke generate-thumbnail", () => {
   const template = synthTemplate();
 
   const policies = Object.entries(template.findResources("AWS::IAM::Policy"));
@@ -617,14 +617,18 @@ test("update-metadata can only read and write manifest.json (no PDFs, CloudFront
   for (const statement of statements) {
     const actions = [statement.Action].flat();
     assert.ok(
-      actions.every((action) => /^s3:(Get|List|Put|Abort)/.test(action)),
-      `only S3 read/write actions are expected, got ${actions}`,
+      actions.every((action) =>
+        /^(s3:(Get|List|Put|Abort)|lambda:InvokeFunction$)/.test(action),
+      ),
+      `only S3 read/write or the generate-thumbnail invoke are expected, got ${actions}`,
     );
-    assert.doesNotMatch(
-      JSON.stringify(statement.Resource),
-      /objects/,
-      "must have no access under objects/",
-    );
+    if (actions.some((action) => action.startsWith("s3:"))) {
+      assert.doesNotMatch(
+        JSON.stringify(statement.Resource),
+        /objects/,
+        "must have no access under objects/",
+      );
+    }
   }
   // Writes are scoped to manifest.json alone.
   const writes = statements.filter((statement) =>
@@ -768,20 +772,43 @@ test("generate-thumbnail is sized for Ghostscript on large PDFs: bigger memory/t
   );
 });
 
-test("generate-thumbnail can read/write objects/* and manifest.json (plus its own DLQ) only - never delete, and no CloudFront/SSM access", () => {
+test("generate-thumbnail can read/write objects/* and manifest.json (plus its own DLQ), and invalidate/read only its one CloudFront/SSM resource - never delete", () => {
   const template = synthTemplate();
 
+  const functions = Object.entries(
+    template.findResources("AWS::Lambda::Function"),
+  );
+  const [, thumbnailFunction] =
+    functions.find(([id]) => id.startsWith("GenerateThumbnailFunction")) ?? [];
+  assert.ok(thumbnailFunction, "expected the generate-thumbnail function");
   const policies = Object.entries(template.findResources("AWS::IAM::Policy"));
   const [, policy] =
     policies.find(([id]) => id.startsWith("GenerateThumbnailFunction")) ?? [];
   assert.ok(policy, "expected generate-thumbnail's IAM policy");
 
+  // Same reasoning as delete-pdf below: this function can't reference the
+  // distribution directly (see docs/thumbnail-regenerate-design.md decision
+  // 5), so the ID comes from the same SSM parameter, read at runtime.
+  assert.doesNotMatch(
+    JSON.stringify([thumbnailFunction, policy]),
+    /"Ref":"Distribution/,
+    "no Ref to the distribution from the function or its policy",
+  );
+  const parameterName =
+    thumbnailFunction.Properties.Environment.Variables
+      .DISTRIBUTION_ID_PARAMETER_NAME;
+  assert.equal(parameterName, "/pdf-archive/distribution-id");
+
   const statements = policyStatements(policy);
   for (const statement of statements) {
     const actions = [statement.Action].flat();
     assert.ok(
-      actions.every((action) => /^(s3:(Get|List|Put|Abort)|sqs:)/.test(action)),
-      `only S3 read/write or SQS (DLQ) actions are expected, got ${actions}`,
+      actions.every((action) =>
+        /^(s3:(Get|List|Put|Abort)|sqs:|cloudfront:CreateInvalidation$|ssm:GetParameter$)/.test(
+          action,
+        ),
+      ),
+      `only S3 read/write, SQS (DLQ), or the one CloudFront/SSM action are expected, got ${actions}`,
     );
   }
   assert.ok(
@@ -811,6 +838,21 @@ test("generate-thumbnail can read/write objects/* and manifest.json (plus its ow
   const writeResources = JSON.stringify(writes.map((s) => s.Resource));
   assert.match(writeResources, /manifest\.json/);
   assert.match(writeResources, /\/objects\/\*/);
+
+  // Only for invalidating a regenerated thumbnail (decision 5) - scoped the
+  // same way as delete-pdf's own invalidation permission.
+  const invalidation = statements.filter((statement) =>
+    grantsAction(statement, /^cloudfront:CreateInvalidation$/),
+  );
+  assert.equal(invalidation.length, 1);
+  const ssm = statements.filter((statement) =>
+    grantsAction(statement, /^ssm:GetParameter$/),
+  );
+  assert.equal(ssm.length, 1);
+  assert.match(
+    JSON.stringify(ssm[0].Resource),
+    /parameter\/pdf-archive\/distribution-id/,
+  );
 });
 
 test("generate-thumbnail has no Function URL and isn't reachable through CloudFront - only update-manifest (or a manual invoke) can call it", () => {
@@ -833,40 +875,44 @@ test("generate-thumbnail has no Function URL and isn't reachable through CloudFr
   assert.doesNotMatch(allOrigins, /GenerateThumbnailFunction/);
 });
 
-test("update-manifest is granted lambda:InvokeFunction on generate-thumbnail only, and passes its function name via an env var", () => {
+test("update-manifest and update-metadata are the only functions granted lambda:InvokeFunction on generate-thumbnail, and both pass its function name via an env var", () => {
   const template = synthTemplate();
 
   const functions = template.findResources("AWS::Lambda::Function");
-  const [updateManifestId] = Object.keys(functions).filter((id) =>
-    id.startsWith("UpdateManifestFunction"),
-  );
-  const [, updateManifestFn] =
-    Object.entries(functions).find(([id]) => id === updateManifestId) ?? [];
-  assert.ok(updateManifestFn);
-  assert.match(
-    JSON.stringify(
-      updateManifestFn.Properties.Environment.Variables
-        .GENERATE_THUMBNAIL_FUNCTION_NAME,
-    ),
-    /GenerateThumbnailFunction/,
-  );
-
   const policies = Object.entries(template.findResources("AWS::IAM::Policy"));
-  const [, policy] =
-    policies.find(([id]) => id.startsWith("UpdateManifestFunction")) ?? [];
-  assert.ok(policy, "expected update-manifest's IAM policy");
 
-  const invokeStatements = policyStatements(policy).filter((statement) =>
-    grantsAction(statement, /^lambda:InvokeFunction$/),
-  );
-  assert.equal(invokeStatements.length, 1);
-  assert.match(
-    JSON.stringify(invokeStatements[0].Resource),
-    /GenerateThumbnailFunction/,
-  );
+  for (const prefix of ["UpdateManifestFunction", "UpdateMetadataFunction"]) {
+    const [, fn] =
+      Object.entries(functions).find(([id]) => id.startsWith(prefix)) ?? [];
+    assert.ok(fn, `expected ${prefix}`);
+    assert.match(
+      JSON.stringify(
+        fn.Properties.Environment.Variables.GENERATE_THUMBNAIL_FUNCTION_NAME,
+      ),
+      /GenerateThumbnailFunction/,
+      `${prefix} should pass generate-thumbnail's name via an env var`,
+    );
+
+    const [, policy] = policies.find(([id]) => id.startsWith(prefix)) ?? [];
+    assert.ok(policy, `expected ${prefix}'s IAM policy`);
+    const invokeStatements = policyStatements(policy).filter((statement) =>
+      grantsAction(statement, /^lambda:InvokeFunction$/),
+    );
+    assert.equal(invokeStatements.length, 1);
+    assert.match(
+      JSON.stringify(invokeStatements[0].Resource),
+      /GenerateThumbnailFunction/,
+    );
+  }
+
   // Nothing else (S3/manifest access) should be able to invoke a Lambda.
   for (const [id, otherPolicy] of policies) {
-    if (id.startsWith("UpdateManifestFunction")) continue;
+    if (
+      id.startsWith("UpdateManifestFunction") ||
+      id.startsWith("UpdateMetadataFunction")
+    ) {
+      continue;
+    }
     for (const statement of policyStatements(otherPolicy)) {
       assert.ok(
         !grantsAction(statement, /^lambda:Invoke/),

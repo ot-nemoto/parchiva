@@ -205,35 +205,14 @@ export class PdfArchiveStack extends Stack {
       authType: FunctionUrlAuthType.AWS_IAM,
     });
 
-    // Updates a confirmed PDF's title/tags/description in manifest.json (see
-    // docs/update-metadata-design.md). It only ever rewrites the manifest, so
-    // that's all it can touch: no access to the PDFs, CloudFront or SSM.
-    const updateMetadataFn = new NodejsFunction(
-      this,
-      "UpdateMetadataFunction",
-      {
-        functionName: `${NAMING_PREFIX}-update-metadata`,
-        entry: join(__dirname, "../../lambda/update-metadata/index.ts"),
-        handler: "handler",
-        timeout: Duration.seconds(10),
-        memorySize: 256,
-        environment: {
-          DATA_BUCKET_NAME: dataBucket.bucketName,
-        },
-      },
-    );
-    dataBucket.grantRead(updateMetadataFn, MANIFEST_KEY);
-    dataBucket.grantPut(updateMetadataFn, MANIFEST_KEY);
-    const updateMetadataFunctionUrl = updateMetadataFn.addFunctionUrl({
-      authType: FunctionUrlAuthType.AWS_IAM,
-    });
-
     // Rasterizes a confirmed PDF's first page to a JPEG thumbnail (see
     // docs/pdf-thumbnail-design.md). Invoked asynchronously by
-    // update-manifest right after each confirm (decision 2 below), or
-    // manually for backfill (decision 8). Sized well above the other Lambdas
-    // - and given a pinned architecture + Ghostscript Layer - specifically
-    // for running Ghostscript on PDFs up to ~500MB (decision 6).
+    // update-manifest right after each confirm (decision 2 below), by
+    // update-metadata when a viewer asks to regenerate one (docs/thumbnail-
+    // regenerate-design.md decision 3), or manually for backfill (decision
+    // 8). Sized well above the other Lambdas - and given a pinned
+    // architecture + Ghostscript Layer - specifically for running Ghostscript
+    // on PDFs up to ~500MB (decision 6).
     //
     // The version number was last verified against the live ARN with
     // `aws lambda get-layer-version --layer-name arn:aws:lambda:<region>:764866452798:layer:ghostscript-arm64 --version-number <N> --region <region>`
@@ -263,6 +242,7 @@ export class PdfArchiveStack extends Stack {
         layers: [ghostscriptLayer],
         environment: {
           DATA_BUCKET_NAME: dataBucket.bucketName,
+          DISTRIBUTION_ID_PARAMETER_NAME,
         },
         onFailure: new SqsDestination(generateThumbnailDlq),
       },
@@ -273,6 +253,55 @@ export class PdfArchiveStack extends Stack {
     dataBucket.grantPut(generateThumbnailFn, `${OBJECTS_PREFIX}*`);
     dataBucket.grantRead(generateThumbnailFn, MANIFEST_KEY);
     dataBucket.grantPut(generateThumbnailFn, MANIFEST_KEY);
+    // Only needed to invalidate a regenerated thumbnail's CloudFront path
+    // (docs/thumbnail-regenerate-design.md decision 5) - same pattern as
+    // delete-pdf below (distribution ID via SSM, not a direct reference, to
+    // avoid a circular stack dependency; distribution/* is scoped to this
+    // account, which has a single distribution).
+    generateThumbnailFn.addToRolePolicy(
+      new PolicyStatement({
+        actions: ["cloudfront:CreateInvalidation"],
+        resources: [
+          `arn:${Aws.PARTITION}:cloudfront::${this.account}:distribution/*`,
+        ],
+      }),
+    );
+    generateThumbnailFn.addToRolePolicy(
+      new PolicyStatement({
+        actions: ["ssm:GetParameter"],
+        resources: [
+          `arn:${Aws.PARTITION}:ssm:${this.region}:${this.account}:parameter${DISTRIBUTION_ID_PARAMETER_NAME}`,
+        ],
+      }),
+    );
+
+    // Updates a confirmed PDF's title/tags/description in manifest.json (see
+    // docs/update-metadata-design.md). It only ever rewrites the manifest -
+    // no access to the PDFs, CloudFront or SSM - plus (see docs/thumbnail-
+    // regenerate-design.md decision 3) permission to invoke generate-thumbnail
+    // when a request asks to regenerate the thumbnail.
+    const updateMetadataFn = new NodejsFunction(
+      this,
+      "UpdateMetadataFunction",
+      {
+        functionName: `${NAMING_PREFIX}-update-metadata`,
+        entry: join(__dirname, "../../lambda/update-metadata/index.ts"),
+        handler: "handler",
+        timeout: Duration.seconds(10),
+        memorySize: 256,
+        environment: {
+          DATA_BUCKET_NAME: dataBucket.bucketName,
+          GENERATE_THUMBNAIL_FUNCTION_NAME: generateThumbnailFn.functionName,
+        },
+      },
+    );
+    dataBucket.grantRead(updateMetadataFn, MANIFEST_KEY);
+    dataBucket.grantPut(updateMetadataFn, MANIFEST_KEY);
+    // Fire-and-forget invoke only (decision 3) - no S3/manifest access needed.
+    generateThumbnailFn.grantInvoke(updateMetadataFn);
+    const updateMetadataFunctionUrl = updateMetadataFn.addFunctionUrl({
+      authType: FunctionUrlAuthType.AWS_IAM,
+    });
 
     const updateManifestDlq = new Queue(this, "UpdateManifestDlq", {
       enforceSSL: true,

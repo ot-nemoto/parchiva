@@ -4,6 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import {
+  type CloudFrontClient,
+  CreateInvalidationCommand,
+} from "@aws-sdk/client-cloudfront";
+import {
   GetObjectCommand,
   type GetObjectCommandOutput,
   PutObjectCommand,
@@ -21,13 +25,18 @@ const THUMBNAIL_CONTENT_TYPE = "image/jpeg";
 
 export interface GenerateThumbnailDependencies {
   s3: S3Client;
+  cloudfront: CloudFrontClient;
   bucket: string;
   /** Rasterizes page 1 of `inputPath` (a local PDF) to `outputPath` (a local JPEG). Wraps `/opt/bin/gs` in index.ts. */
   rasterize: (inputPath: string, outputPath: string) => Promise<void>;
+  /** Reads the CloudFront distribution ID from SSM (see lambda/common/distribution.ts). Only called when `force` overwrites an existing thumbnail. */
+  getDistributionId: () => Promise<string>;
 }
 
 interface GenerateThumbnailEvent {
   id: unknown;
+  /** See docs/thumbnail-regenerate-design.md decision 4: bypasses the "already has a thumbnail" eligibility check. */
+  force?: unknown;
 }
 
 interface GenerateThumbnailResult {
@@ -58,18 +67,20 @@ function isNotFound(error: unknown): boolean {
 
 /**
  * Whether `entry` is eligible to have its thumbnail (re)generated right now:
- * not already done (idempotency), not still uploading, and its key matches
- * what issue-upload-url would have written (manifest.json is hand-editable -
- * same defense as delete-pdf, see docs/delete-pdf-design.md decision 4).
+ * not still uploading, and its key matches what issue-upload-url would have
+ * written (manifest.json is hand-editable - same defense as delete-pdf, see
+ * docs/delete-pdf-design.md decision 4). Not already done is also required,
+ * unless `force` (see docs/thumbnail-regenerate-design.md decision 4).
  */
 function eligibility(
   entry: ManifestEntry | undefined,
   id: string,
+  force: boolean,
 ): { ok: true } | { ok: false; reason: string } {
   if (!entry) {
     return { ok: false, reason: "no such pdf" };
   }
-  if (entry.thumbnailKey) {
+  if (entry.thumbnailKey && !force) {
     return { ok: false, reason: "thumbnail already exists" };
   }
   if (entry.status !== "confirmed") {
@@ -89,8 +100,13 @@ function eligibility(
  * update-manifest (decision 2) after every confirm, including redeliveries,
  * so these are expected outcomes, not failures - throwing would trigger
  * Lambda's automatic retries and eventually the DLQ for no reason. Only a
- * genuine failure (Ghostscript, S3, or a manifest write that never
- * succeeds) throws.
+ * genuine failure (Ghostscript, S3, a CloudFront invalidation, or a manifest
+ * write that never succeeds) throws.
+ *
+ * `force: true` (see docs/thumbnail-regenerate-design.md) bypasses the
+ * "already has a thumbnail" check, overwriting the same S3 key and
+ * invalidating it in CloudFront afterward. update-metadata invokes this way
+ * when a viewer clicks "サムネイルを再取得" in the edit form.
  *
  * Takes its S3 client and rasterizer as parameters (rather than module-level
  * globals) so the handler is directly testable against fakes.
@@ -100,6 +116,7 @@ export function createHandler(deps: GenerateThumbnailDependencies) {
     event: GenerateThumbnailEvent,
   ): Promise<GenerateThumbnailResult> => {
     const id = parseEntryId(event.id);
+    const force = event.force === true;
 
     // Checked up front too (not just inside the final write's mutate below)
     // so a PDF that's already ineligible never pays for a download+rasterize
@@ -108,6 +125,7 @@ export function createHandler(deps: GenerateThumbnailDependencies) {
     const precheck = eligibility(
       initial.items.find((item) => item.id === id),
       id,
+      force,
     );
     if (!precheck.ok) {
       console.log(`generate-thumbnail: skipping ${id}: ${precheck.reason}`);
@@ -157,6 +175,12 @@ export function createHandler(deps: GenerateThumbnailDependencies) {
       );
 
       let outcome: GenerateThumbnailResult | undefined;
+      // Whether this write overwrote an already-set thumbnailKey (only
+      // possible with force) - captured from the mutate that actually ran,
+      // since a concurrent regeneration could change what "existing" means
+      // between the precheck above and here (see docs/thumbnail-regenerate-
+      // design.md decision 4).
+      let overwroteExisting = false;
       await updateManifest(deps.s3, deps.bucket, (manifest) => {
         const entry = manifest.items.find((item) => item.id === id);
         // Re-checked here (not just in the precheck above): manifest.json may
@@ -165,11 +189,12 @@ export function createHandler(deps: GenerateThumbnailDependencies) {
         // decision 9). updateManifest re-runs this on every ETag conflict
         // against a fresh read, so this is always evaluated against current
         // data, however many retries it takes.
-        const check = eligibility(entry, id);
+        const check = eligibility(entry, id, force);
         if (!check.ok) {
           outcome = { id, status: "skipped", reason: check.reason };
           return false;
         }
+        overwroteExisting = Boolean(entry?.thumbnailKey);
         // biome-ignore lint/style/noNonNullAssertion: eligibility(check.ok) implies entry is defined
         entry!.thumbnailKey = thumbnailKeyFor(id);
         outcome = { id, status: "generated" };
@@ -181,6 +206,24 @@ export function createHandler(deps: GenerateThumbnailDependencies) {
       }
       if (outcome.status === "skipped") {
         console.log(`generate-thumbnail: skipping ${id}: ${outcome.reason}`);
+      } else if (overwroteExisting) {
+        // Overwriting the same S3 key doesn't refresh objects/*'s 365-day
+        // cache (see docs/pdf-thumbnail-design.md decision 3) - only needed
+        // here, not for a first-time generation, since that URL was never
+        // servable (so never cacheable) before this write (docs/thumbnail-
+        // regenerate-design.md decision 4). Not wrapped in try/catch: unlike
+        // the benign races above, a failure here leaves a stale cached image
+        // with no automatic retry, so it should throw (and land in the DLQ)
+        // like delete-pdf treats the same call.
+        await deps.cloudfront.send(
+          new CreateInvalidationCommand({
+            DistributionId: await deps.getDistributionId(),
+            InvalidationBatch: {
+              CallerReference: `${id}-${Date.now()}`,
+              Paths: { Quantity: 1, Items: [`/${thumbnailKeyFor(id)}`] },
+            },
+          }),
+        );
       }
       return outcome;
     } finally {
