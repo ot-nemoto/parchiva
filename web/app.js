@@ -116,6 +116,16 @@ function renderItem(item, onRemoved) {
   editButton.textContent = "編集";
   actions.appendChild(editButton);
 
+  // Independent of editing/saving (see docs/thumbnail-regenerate-design.md
+  // decision 6): a standalone action here, like delete, rather than living
+  // inside the edit form - it fires immediately and isn't undone by
+  // "キャンセル", which placing it next to save/cancel would have implied.
+  const regenerateButton = document.createElement("button");
+  regenerateButton.type = "button";
+  regenerateButton.className = "regenerate-thumbnail-btn";
+  regenerateButton.textContent = "サムネイルを再取得";
+  actions.appendChild(regenerateButton);
+
   // Kept at the far end of the row (see .item-delete) so it isn't easy to hit
   // by accident next to the links.
   const deleteButton = document.createElement("button");
@@ -131,11 +141,32 @@ function renderItem(item, onRemoved) {
   deleteError.hidden = true;
   body.appendChild(deleteError);
 
+  const regenerateNotice = document.createElement("p");
+  regenerateNotice.hidden = true;
+  body.appendChild(regenerateNotice);
+
   editButton.addEventListener("click", () => {
     li.replaceWith(renderEditForm(item, onRemoved));
   });
+  regenerateButton.addEventListener("click", () => {
+    regenerateThumbnail(item, {
+      li,
+      editButton,
+      deleteButton,
+      regenerateButton,
+      regenerateNotice,
+      onRemoved,
+    });
+  });
   deleteButton.addEventListener("click", () => {
-    deleteItem(item, { li, editButton, deleteButton, deleteError, onRemoved });
+    deleteItem(item, {
+      li,
+      editButton,
+      deleteButton,
+      regenerateButton,
+      deleteError,
+      onRemoved,
+    });
   });
 
   return li;
@@ -157,18 +188,20 @@ function renderThumbnail(thumbnailKey) {
 
 async function deleteItem(
   item,
-  { li, editButton, deleteButton, deleteError, onRemoved },
+  { li, editButton, deleteButton, regenerateButton, deleteError, onRemoved },
 ) {
   const confirmed = window.confirm(
     `「${item.title}」を削除します。この操作は取り消せません。よろしいですか？`,
   );
   if (!confirmed) return;
 
-  // Editing meanwhile would swap this row for the edit form, leaving this
-  // request to update a detached node (a success wouldn't remove the visible
-  // row, and a failure's message would be invisible).
+  // Editing or regenerating meanwhile would swap/leave this row in a state
+  // this request doesn't expect, leaving it to update a detached node (a
+  // success wouldn't remove the visible row, and a failure's message would
+  // be invisible).
   editButton.disabled = true;
   deleteButton.disabled = true;
+  regenerateButton.disabled = true;
   deleteButton.textContent = "削除中…";
   deleteError.hidden = true;
   try {
@@ -188,7 +221,61 @@ async function deleteItem(
     deleteError.hidden = false;
     editButton.disabled = false;
     deleteButton.disabled = false;
+    regenerateButton.disabled = false;
     deleteButton.textContent = "削除";
+  }
+}
+
+// Independent of editing/saving/deleting (see docs/thumbnail-regenerate-
+// design.md decision 6): fires immediately, doesn't touch title/tags/
+// description, and generation itself is asynchronous, so this only reports
+// whether the request was accepted.
+async function regenerateThumbnail(
+  item,
+  {
+    li,
+    editButton,
+    deleteButton,
+    regenerateButton,
+    regenerateNotice,
+    onRemoved,
+  },
+) {
+  // Editing or deleting meanwhile would swap/remove this row, leaving this
+  // request to update a detached node - same class of bug deleteItem's own
+  // disabling above guards against.
+  editButton.disabled = true;
+  deleteButton.disabled = true;
+  regenerateButton.disabled = true;
+  regenerateButton.textContent = "リクエスト中…";
+  regenerateNotice.hidden = true;
+  try {
+    const { ok, status, body } = await postJson("/api/update-metadata", {
+      id: item.id,
+      regenerateThumbnail: true,
+    });
+    if (isNoSuchPdf(status, body)) {
+      li.remove();
+      onRemoved();
+      return;
+    }
+    if (!ok) {
+      throw new Error(body.message || `HTTP ${status}`);
+    }
+    regenerateNotice.className = "item-notice";
+    regenerateNotice.textContent =
+      "リクエストしました。数秒〜数十秒後に再読み込みしてください。";
+    regenerateNotice.hidden = false;
+  } catch (error) {
+    console.error(error);
+    regenerateNotice.className = "item-error";
+    regenerateNotice.textContent = `再取得のリクエストに失敗しました(${error.message})。もう一度お試しください。`;
+    regenerateNotice.hidden = false;
+  } finally {
+    editButton.disabled = false;
+    deleteButton.disabled = false;
+    regenerateButton.disabled = false;
+    regenerateButton.textContent = "サムネイルを再取得";
   }
 }
 
@@ -282,24 +369,6 @@ function renderEditForm(item, onRemoved) {
   descriptionInput.value = current.description;
   form.appendChild(createField("説明", descriptionInput));
 
-  const thumbnailActions = document.createElement("div");
-  thumbnailActions.className = "thumbnail-actions";
-  // Shows what "再取得" would replace; absent for an entry with none yet
-  // (the button still works - it just generates for the first time).
-  if (item.thumbnailKey) {
-    thumbnailActions.appendChild(renderThumbnail(item.thumbnailKey));
-  }
-  const regenerateButton = document.createElement("button");
-  regenerateButton.type = "button";
-  regenerateButton.className = "regenerate-thumbnail-btn";
-  regenerateButton.textContent = "サムネイルを再取得";
-  thumbnailActions.appendChild(regenerateButton);
-  form.appendChild(thumbnailActions);
-
-  const regenerateNotice = document.createElement("p");
-  regenerateNotice.hidden = true;
-  form.appendChild(regenerateNotice);
-
   const actions = document.createElement("div");
   actions.className = "form-actions";
   const saveButton = document.createElement("button");
@@ -328,61 +397,11 @@ function renderEditForm(item, onRemoved) {
     tagInput.setDisabled(busy);
     saveButton.disabled = busy;
     cancelButton.disabled = busy;
-    // Also blocked while saving: a save success replaces this row (see the
-    // submit handler below), which would detach regenerateButton/
-    // regenerateNotice while a regenerate request is still in flight.
-    regenerateButton.disabled = busy;
     saveButton.textContent = busy ? "保存中…" : "保存";
   };
 
   cancelButton.addEventListener("click", () => {
     li.replaceWith(renderItem(item, onRemoved));
-  });
-
-  // Independent of the save/cancel form actions below: fires immediately on
-  // click, doesn't touch title/tags/description (so it can't lose unsaved
-  // edits), and leaves the form open. Generation itself is asynchronous, so
-  // this only reports whether the request was accepted (see docs/thumbnail-
-  // regenerate-design.md decision 6).
-  //
-  // Save/cancel are disabled for the duration: either would replace or
-  // remove this row (renderItem/li.remove()) before the request resolves,
-  // same class of bug deleteItem's own editButton/deleteButton disabling
-  // guards against - leaving this handler writing into a detached row.
-  regenerateButton.addEventListener("click", async () => {
-    regenerateButton.disabled = true;
-    regenerateButton.textContent = "リクエスト中…";
-    regenerateNotice.hidden = true;
-    saveButton.disabled = true;
-    cancelButton.disabled = true;
-    try {
-      const { ok, status, body } = await postJson("/api/update-metadata", {
-        id: item.id,
-        regenerateThumbnail: true,
-      });
-      if (isNoSuchPdf(status, body)) {
-        li.remove();
-        onRemoved();
-        return;
-      }
-      if (!ok) {
-        throw new Error(body.message || `HTTP ${status}`);
-      }
-      regenerateNotice.className = "item-notice";
-      regenerateNotice.textContent =
-        "リクエストしました。数秒〜数十秒後に再読み込みしてください。";
-      regenerateNotice.hidden = false;
-    } catch (caught) {
-      console.error(caught);
-      regenerateNotice.className = "item-error";
-      regenerateNotice.textContent = `再取得のリクエストに失敗しました(${caught.message})。もう一度お試しください。`;
-      regenerateNotice.hidden = false;
-    } finally {
-      regenerateButton.disabled = false;
-      regenerateButton.textContent = "サムネイルを再取得";
-      saveButton.disabled = false;
-      cancelButton.disabled = false;
-    }
   });
 
   form.addEventListener("submit", async (event) => {
