@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { CloudFrontClient } from "@aws-sdk/client-cloudfront";
 import type { APIGatewayProxyEventV2 } from "aws-lambda";
 
 /** A Function URL event for a JSON POST, with a correct x-amz-content-sha256 unless overridden. */
@@ -32,4 +33,46 @@ export function makeJsonPostEvent(
     isBase64Encoded: overrides.isBase64Encoded ?? false,
     requestContext: { http: { method: overrides.method ?? "POST" } },
   } as unknown as APIGatewayProxyEventV2;
+}
+
+/**
+ * Fake CloudFrontClient covering CreateInvalidation only, shared by
+ * delete-pdf and generate-thumbnail's tests. `onSend` lets a caller record
+ * this call in its own combined call-order list (e.g. interleaved with S3
+ * calls) in addition to the `invalidations` this returns.
+ */
+export function makeFakeCloudFront(
+  options: {
+    /** CreateInvalidation fails (to exercise a "not caught, throws" path). */
+    fails?: boolean;
+    onSend?: (commandName: string) => void;
+  } = {},
+) {
+  const invalidations: Array<{ distributionId: string; paths: string[] }> = [];
+  const cloudfront = {
+    send: async (command: {
+      constructor: { name: string };
+      input: {
+        DistributionId?: string;
+        InvalidationBatch?: { Paths?: { Items?: string[] } };
+      };
+    }) => {
+      options.onSend?.(command.constructor.name);
+      if (command.constructor.name !== "CreateInvalidationCommand") {
+        throw new Error(
+          `unexpected CloudFront command ${command.constructor.name}`,
+        );
+      }
+      if (options.fails) {
+        throw new Error("simulated CloudFront failure");
+      }
+      invalidations.push({
+        distributionId: command.input.DistributionId as string,
+        paths: command.input.InvalidationBatch?.Paths?.Items ?? [],
+      });
+      return {};
+    },
+  } as unknown as CloudFrontClient;
+
+  return { cloudfront, invalidations };
 }

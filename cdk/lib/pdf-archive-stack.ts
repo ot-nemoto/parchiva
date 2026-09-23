@@ -180,27 +180,7 @@ export class PdfArchiveStack extends Stack {
     dataBucket.grantRead(deletePdfFn, MANIFEST_KEY);
     dataBucket.grantPut(deletePdfFn, MANIFEST_KEY);
     dataBucket.grantDelete(deletePdfFn, `${OBJECTS_PREFIX}*`);
-    // Neither resource below may reference the distribution: this function is
-    // the origin of the distribution's /api/delete-pdf behavior, and CDK makes
-    // every function depend on its role's policy, so a distribution-ID
-    // reference here would be circular (docs/delete-pdf-design.md decision 3).
-    // distribution/* is scoped to this account; it has a single distribution.
-    deletePdfFn.addToRolePolicy(
-      new PolicyStatement({
-        actions: ["cloudfront:CreateInvalidation"],
-        resources: [
-          `arn:${Aws.PARTITION}:cloudfront::${this.account}:distribution/*`,
-        ],
-      }),
-    );
-    deletePdfFn.addToRolePolicy(
-      new PolicyStatement({
-        actions: ["ssm:GetParameter"],
-        resources: [
-          `arn:${Aws.PARTITION}:ssm:${this.region}:${this.account}:parameter${DISTRIBUTION_ID_PARAMETER_NAME}`,
-        ],
-      }),
-    );
+    this.grantDistributionAccess(deletePdfFn);
     const deletePdfFunctionUrl = deletePdfFn.addFunctionUrl({
       authType: FunctionUrlAuthType.AWS_IAM,
     });
@@ -254,26 +234,8 @@ export class PdfArchiveStack extends Stack {
     dataBucket.grantRead(generateThumbnailFn, MANIFEST_KEY);
     dataBucket.grantPut(generateThumbnailFn, MANIFEST_KEY);
     // Only needed to invalidate a regenerated thumbnail's CloudFront path
-    // (docs/thumbnail-regenerate-design.md decision 5) - same pattern as
-    // delete-pdf below (distribution ID via SSM, not a direct reference, to
-    // avoid a circular stack dependency; distribution/* is scoped to this
-    // account, which has a single distribution).
-    generateThumbnailFn.addToRolePolicy(
-      new PolicyStatement({
-        actions: ["cloudfront:CreateInvalidation"],
-        resources: [
-          `arn:${Aws.PARTITION}:cloudfront::${this.account}:distribution/*`,
-        ],
-      }),
-    );
-    generateThumbnailFn.addToRolePolicy(
-      new PolicyStatement({
-        actions: ["ssm:GetParameter"],
-        resources: [
-          `arn:${Aws.PARTITION}:ssm:${this.region}:${this.account}:parameter${DISTRIBUTION_ID_PARAMETER_NAME}`,
-        ],
-      }),
-    );
+    // (docs/thumbnail-regenerate-design.md decision 5).
+    this.grantDistributionAccess(generateThumbnailFn);
 
     // Updates a confirmed PDF's title/tags/description in manifest.json (see
     // docs/update-metadata-design.md). It only ever rewrites the manifest -
@@ -626,5 +588,31 @@ export class PdfArchiveStack extends Stack {
         "/common.js",
       ],
     });
+  }
+
+  // Grants a function permission to invalidate this stack's one distribution
+  // and to read its ID from SSM (see docs/delete-pdf-design.md decision 3 for
+  // why the ID can't be passed in directly: a function that's itself an
+  // origin of the distribution would create a circular stack dependency).
+  // distribution/* is scoped to this account, which has a single
+  // distribution. Shared by delete-pdf and generate-thumbnail (docs/
+  // thumbnail-regenerate-design.md decision 5).
+  private grantDistributionAccess(fn: NodejsFunction): void {
+    fn.addToRolePolicy(
+      new PolicyStatement({
+        actions: ["cloudfront:CreateInvalidation"],
+        resources: [
+          `arn:${Aws.PARTITION}:cloudfront::${this.account}:distribution/*`,
+        ],
+      }),
+    );
+    fn.addToRolePolicy(
+      new PolicyStatement({
+        actions: ["ssm:GetParameter"],
+        resources: [
+          `arn:${Aws.PARTITION}:ssm:${this.region}:${this.account}:parameter${DISTRIBUTION_ID_PARAMETER_NAME}`,
+        ],
+      }),
+    );
   }
 }

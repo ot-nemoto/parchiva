@@ -323,6 +323,10 @@ function renderEditForm(item, onRemoved) {
     tagInput.setDisabled(busy);
     saveButton.disabled = busy;
     cancelButton.disabled = busy;
+    // Also blocked while saving: a save success replaces this row (see the
+    // submit handler below), which would detach regenerateButton/
+    // regenerateNotice while a regenerate request is still in flight.
+    regenerateButton.disabled = busy;
     saveButton.textContent = busy ? "保存中…" : "保存";
   };
 
@@ -335,10 +339,17 @@ function renderEditForm(item, onRemoved) {
   // edits), and leaves the form open. Generation itself is asynchronous, so
   // this only reports whether the request was accepted (see docs/thumbnail-
   // regenerate-design.md decision 6).
+  //
+  // Save/cancel are disabled for the duration: either would replace or
+  // remove this row (renderItem/li.remove()) before the request resolves,
+  // same class of bug deleteItem's own editButton/deleteButton disabling
+  // guards against - leaving this handler writing into a detached row.
   regenerateButton.addEventListener("click", async () => {
     regenerateButton.disabled = true;
     regenerateButton.textContent = "リクエスト中…";
     regenerateNotice.hidden = true;
+    saveButton.disabled = true;
+    cancelButton.disabled = true;
     try {
       const { ok, status, body } = await postJson("/api/update-metadata", {
         id: item.id,
@@ -364,6 +375,8 @@ function renderEditForm(item, onRemoved) {
     } finally {
       regenerateButton.disabled = false;
       regenerateButton.textContent = "サムネイルを再取得";
+      saveButton.disabled = false;
+      cancelButton.disabled = false;
     }
   });
 

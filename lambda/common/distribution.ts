@@ -1,3 +1,7 @@
+import {
+  type CloudFrontClient,
+  CreateInvalidationCommand,
+} from "@aws-sdk/client-cloudfront";
 import { GetParameterCommand, type SSMClient } from "@aws-sdk/client-ssm";
 
 /**
@@ -21,4 +25,27 @@ export async function getDistributionId(
     throw new Error(`SSM parameter ${parameterName} is empty`);
   }
   return value;
+}
+
+/**
+ * Invalidates the given paths on a CloudFront distribution. Shared by
+ * delete-pdf and generate-thumbnail (docs/thumbnail-regenerate-design.md
+ * decision 4), both of which need it after overwriting/removing an
+ * objects/* file that's otherwise cached for a year.
+ */
+export async function invalidateCloudFrontPaths(
+  cloudfront: CloudFrontClient,
+  distributionId: string,
+  callerReference: string,
+  paths: string[],
+): Promise<void> {
+  await cloudfront.send(
+    new CreateInvalidationCommand({
+      DistributionId: distributionId,
+      InvalidationBatch: {
+        CallerReference: callerReference,
+        Paths: { Quantity: paths.length, Items: paths },
+      },
+    }),
+  );
 }

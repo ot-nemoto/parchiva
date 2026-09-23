@@ -3,10 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import {
-  type CloudFrontClient,
-  CreateInvalidationCommand,
-} from "@aws-sdk/client-cloudfront";
+import type { CloudFrontClient } from "@aws-sdk/client-cloudfront";
 import {
   GetObjectCommand,
   type GetObjectCommandOutput,
@@ -14,6 +11,7 @@ import {
   type S3Client,
 } from "@aws-sdk/client-s3";
 import { OBJECTS_PREFIX } from "../../cdk/lib/config";
+import { invalidateCloudFrontPaths } from "../common/distribution";
 import {
   getManifest,
   type ManifestEntry,
@@ -215,14 +213,11 @@ export function createHandler(deps: GenerateThumbnailDependencies) {
         // the benign races above, a failure here leaves a stale cached image
         // with no automatic retry, so it should throw (and land in the DLQ)
         // like delete-pdf treats the same call.
-        await deps.cloudfront.send(
-          new CreateInvalidationCommand({
-            DistributionId: await deps.getDistributionId(),
-            InvalidationBatch: {
-              CallerReference: `${id}-${Date.now()}`,
-              Paths: { Quantity: 1, Items: [`/${thumbnailKeyFor(id)}`] },
-            },
-          }),
+        await invalidateCloudFrontPaths(
+          deps.cloudfront,
+          await deps.getDistributionId(),
+          `${id}-${Date.now()}`,
+          [`/${thumbnailKeyFor(id)}`],
         );
       }
       return outcome;

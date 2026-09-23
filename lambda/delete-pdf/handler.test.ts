@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import type { CloudFrontClient } from "@aws-sdk/client-cloudfront";
 import type { S3Client } from "@aws-sdk/client-s3";
 import type { APIGatewayProxyEventV2 } from "aws-lambda";
 import { PDF_CONTENT_TYPE } from "../../cdk/lib/config";
 import type { Manifest, ManifestEntry } from "../common/manifest";
+import { makeFakeCloudFront } from "../common/test-support";
 import { createHandler } from "./handler";
 
 const ID_A = "a".repeat(32);
@@ -45,7 +45,6 @@ function makeFakes(initial: Manifest, options: FakeOptions = {}) {
   let manifestPutFailures = options.failManifestPuts ?? 0;
   const calls: string[] = [];
   const deletedKeys: string[] = [];
-  const invalidatedPaths: string[] = [];
 
   const s3 = {
     send: async (command: {
@@ -90,30 +89,21 @@ function makeFakes(initial: Manifest, options: FakeOptions = {}) {
     },
   } as unknown as S3Client;
 
-  const cloudfront = {
-    send: async (command: {
-      constructor: { name: string };
-      input: {
-        DistributionId: string;
-        InvalidationBatch: { Paths: { Items: string[] } };
-      };
-    }) => {
-      calls.push(command.constructor.name);
-      if (options.failInvalidation) {
-        throw new Error("invalidation failed");
-      }
-      assert.equal(command.input.DistributionId, DISTRIBUTION_ID);
-      invalidatedPaths.push(...command.input.InvalidationBatch.Paths.Items);
-      return {};
-    },
-  } as unknown as CloudFrontClient;
+  const cf = makeFakeCloudFront({
+    fails: options.failInvalidation,
+    onSend: (name) => calls.push(name),
+  });
 
   return {
     s3,
-    cloudfront,
+    cloudfront: cf.cloudfront,
     calls,
     deletedKeys,
-    invalidatedPaths,
+    // Flattened across however many CreateInvalidation calls happened (a
+    // retry after a failure adds another) - see lambda/common/test-support.ts.
+    get invalidatedPaths(): string[] {
+      return cf.invalidations.flatMap((invalidation) => invalidation.paths);
+    },
     getManifest: () => manifest,
   };
 }

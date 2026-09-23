@@ -622,13 +622,11 @@ test("update-metadata can only read and write manifest.json (no PDFs, CloudFront
       ),
       `only S3 read/write or the generate-thumbnail invoke are expected, got ${actions}`,
     );
-    if (actions.some((action) => action.startsWith("s3:"))) {
-      assert.doesNotMatch(
-        JSON.stringify(statement.Resource),
-        /objects/,
-        "must have no access under objects/",
-      );
-    }
+    assert.doesNotMatch(
+      JSON.stringify(statement.Resource),
+      /objects/,
+      "must have no access under objects/",
+    );
   }
   // Writes are scoped to manifest.json alone.
   const writes = statements.filter((statement) =>

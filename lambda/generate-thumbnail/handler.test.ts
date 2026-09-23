@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { test } from "node:test";
-import type { CloudFrontClient } from "@aws-sdk/client-cloudfront";
 import type { S3Client } from "@aws-sdk/client-s3";
 import { PDF_CONTENT_TYPE } from "../../cdk/lib/config";
 import type { Manifest, ManifestEntry } from "../common/manifest";
+import { makeFakeCloudFront } from "../common/test-support";
 import { createHandler } from "./handler";
 
 const ID_A = "a".repeat(32);
@@ -118,41 +118,6 @@ function makeFakeS3(initial: Manifest, options: FakeOptions = {}) {
     manifestWrites: () => manifestWrites,
     putThumbnails,
   };
-}
-
-interface CloudFrontFakeOptions {
-  /** CreateInvalidation fails (to exercise the "not caught, throws" behavior). */
-  invalidationFails?: boolean;
-}
-
-/** Fake CloudFrontClient covering CreateInvalidation only. */
-function makeFakeCloudFront(options: CloudFrontFakeOptions = {}) {
-  const invalidations: Array<{ distributionId: string; paths: string[] }> = [];
-  const cloudfront = {
-    send: async (command: {
-      constructor: { name: string };
-      input: {
-        DistributionId?: string;
-        InvalidationBatch?: { Paths?: { Items?: string[] } };
-      };
-    }) => {
-      if (command.constructor.name !== "CreateInvalidationCommand") {
-        throw new Error(
-          `unexpected CloudFront command ${command.constructor.name}`,
-        );
-      }
-      if (options.invalidationFails) {
-        throw new Error("simulated CloudFront failure");
-      }
-      invalidations.push({
-        distributionId: command.input.DistributionId as string,
-        paths: command.input.InvalidationBatch?.Paths?.Items ?? [],
-      });
-      return {};
-    },
-  } as unknown as CloudFrontClient;
-
-  return { cloudfront, invalidations };
 }
 
 function makeHandler(
@@ -315,7 +280,7 @@ test("if the CloudFront invalidation fails, the handler throws (lands in the DLQ
   const fake = makeFakeS3(
     manifestOf(makeEntry(ID_A, { thumbnailKey: `objects/${ID_A}-thumb.jpg` })),
   );
-  const cf = makeFakeCloudFront({ invalidationFails: true });
+  const cf = makeFakeCloudFront({ fails: true });
 
   await assert.rejects(
     makeHandler(fake, undefined, cf)({ id: ID_A, force: true }),
