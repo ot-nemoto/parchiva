@@ -1,10 +1,17 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { CloudFrontClient } from "@aws-sdk/client-cloudfront";
 import { S3Client } from "@aws-sdk/client-s3";
+import { SSMClient } from "@aws-sdk/client-ssm";
+import { getDistributionId } from "../common/distribution";
 import { requireEnv } from "../common/env";
 import { createHandler } from "./handler";
 
 const execFileAsync = promisify(execFile);
+const ssm = new SSMClient({});
+const distributionIdParameterName = requireEnv(
+  "DISTRIBUTION_ID_PARAMETER_NAME",
+);
 
 // The shelfio/ghostscript-lambda-layer Lambda Layer mounts the gs binary
 // here (see docs/pdf-thumbnail-design.md decision 1).
@@ -34,6 +41,8 @@ async function rasterize(inputPath: string, outputPath: string): Promise<void> {
 
 export const handler = createHandler({
   s3: new S3Client({}),
+  cloudfront: new CloudFrontClient({}),
   bucket: requireEnv("DATA_BUCKET_NAME"),
   rasterize,
+  getDistributionId: () => getDistributionId(ssm, distributionIdParameterName),
 });

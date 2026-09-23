@@ -8,7 +8,7 @@
 - `thumbnailKey`はあるがS3上のオブジェクトが無い・壊れている(決定事項7の「画像の読み込み失敗時」フォールバックで一覧からは見えなくなるだけで、直っていない)
 - 単に別の見た目で取り直したい(通常は決定論的な描画のため変わらないが、手元での確認用途もありうる)
 
-編集画面(`web/app.js`の`renderEditForm`)に「サムネイルを再取得」ボタンを追加し、`update-metadata`経由で`generate-thumbnail`を強制的に(既に`thumbnailKey`があっても)呼び出せるようにする。
+一覧(`web/app.js`の`renderItem`)に「サムネイルを再取得」ボタンを追加し、`update-metadata`経由で`generate-thumbnail`を強制的に(既に`thumbnailKey`があっても)呼び出せるようにする。
 
 ## 方針
 
@@ -20,7 +20,7 @@
 
 ```mermaid
 flowchart LR
-    Browser["ブラウザ<br/>(編集画面「サムネイルを再取得」)"]
+    Browser["ブラウザ<br/>(一覧の「サムネイルを再取得」)"]
 
     subgraph Edge["CloudFront(Basic Auth)"]
         UpdateApi["/api/update-metadata(既存)"]
@@ -98,20 +98,24 @@ flowchart LR
 
 ### 6. UI
 
-`web/app.js`の`renderEditForm`(編集フォーム)に「サムネイルを再取得」ボタンを追加する。
+`web/app.js`の`renderItem`(一覧の通常表示)に、サムネイルの下に「生成」ボタンを追加する。実装を進める過程で何度か配置・挙動を変えており、以下は最終形。
 
-- **位置**: `form-actions`(保存・キャンセル)とは別の、独立したボタンとして配置する。`renderItem`の削除ボタンと同じく、フォームの`submit`とは独立した単発アクションとして扱う(押した時点で即座に`postJson`を呼ぶ。「保存」を押すまで待たない)
-- **ラベル**: `item.thumbnailKey`の有無に関わらず常に「サムネイルを再取得」で統一する(無い場合も実質的にこのボタンで取得できるため、文言を出し分ける複雑さを避ける。決定事項7で触れる通り、CLIバックフィルの単発版としても機能する)
+- **位置**: 当初は編集フォーム(`renderEditForm`)内に置く案だったが、「保存・キャンセルと同じフォームに並べると、キャンセルすれば取り消せるように見える」というレビュー指摘を受け、`renderItem`側の独立したアクションに変更した。さらに「サムネイルの下に置きたい」という要望を受け、`.item-actions`(ダウンロード・別画面で開く・編集・削除の並び)ではなく、サムネイル画像の直下に配置する形にした。これに伴い、サムネイル用の列(`.item-thumbnail-column`)は[docs/pdf-thumbnail-design.md](pdf-thumbnail-design.md)決定事項7の「サムネイルが無ければ列自体を作らない」から、「ボタンを置く場所として常に列を作る(画像が無ければ空の枠のみ)」に変更した
+- **ラベル・状態遷移**: 単一のボタンが状態に応じて表示を変える(`item.thumbnailKey`の有無で「生成」「削除」を出し分ける案も検討したが、「削除」は`update-metadata`に新たに`s3:DeleteObject`・`cloudfront:CreateInvalidation`・`ssm:GetParameter`という3つの権限を追加する必要があり、権限拡張を避けるため見送った):
+  1. 通常時: 「生成」(`item.thumbnailKey`の有無に関わらず。無ければ初回生成、あれば上書き)
+  2. クリックすると「リクエスト中…」→ 成功で「リロード」に切り替わる(失敗時は「生成」に戻る)
+  3. 「リロード」を押すと、ページ全体ではなく`/manifest.json`を再取得してこの行だけ最新の内容で再描画する(画像URLは`objects/{id}-thumb.jpg`のまま変わらないため、ブラウザ側のキャッシュを回避するクエリ文字列を付けて`<img>`を作り直す)。再描画後にボタンを「生成」に戻すか「リロード」のまま留めるかは、取得した`manifest.json`の`thumbnailKey`の有無で判定する:
+     - **初回生成(直前まで`thumbnailKey`が無かった)の場合**: `thumbnailKey`は生成成功時に一度だけ書き込まれる(空→値ありに変わる)ため、この有無で完了を確実に判定できる。まだ無ければ「リロード」のまま(生成中の表示も維持)、付けば「生成」に戻す
+     - **既存サムネイルの再生成の場合**: 保存先キーは同じ`objects/{id}-thumb.jpg`のまま変わらない(決定事項4)ため、`thumbnailKey`は再生成の前から既に入っている。`manifest.json`だけでは「新しい画像に差し替わったか」を判定できず(バージョンや生成日時を持たせていない)、この場合は最初の「リロード」クリックで(実際にはまだ差し替わっていなくても)「生成」に戻ってしまう。まだ完了していない状態で「生成」を再度押しても、forceによる無条件上書きのため壊れることは無い(決定事項4)ため、実用上の割り切りとして許容する
+- **生成中の表示**: 「生成」クリックが成功した時点で、サムネイル画像(無ければ空の枠)に半透明の帯と「生成中…」の文字を重ねる(`.item-thumbnail-slot.generating`)。あくまで「リクエストして、まだ確認していない」ことを示すだけで、実際の生成の進捗を反映しているわけではない(バックエンドから進捗を知る手段が無いため)。「リロード」で行ごと再描画されると自然に消える
 - **確認ダイアログは出さない**(削除と異なり、既存のサムネイルを完全に失うわけではなく、失敗しても実害が無いため)
-- クリック時: ボタンを一時的に無効化し「リクエスト中…」と表示して、`postJson('/api/update-metadata', { id: item.id, regenerateThumbnail: true })`を呼ぶ。**`title`/`tags`/`description`は含めない**(サーバーは指定されたキーだけを見るため、フォームに入力中の未保存の値には影響しない)
-  - 成功(200)したら、ボタンの下に案内文(例:「リクエストしました。数秒〜数十秒後に再読み込みしてください。」)を表示し、ボタンを再度有効化する
-  - 404(`no such pdf`)は他の操作と同じく削除済みとして扱い、一覧(編集フォームごと)から取り除く
-  - それ以外の失敗は、同じ場所にエラーメッセージを表示し、再度押せるようにする(保存・削除と同じ体裁)
-- フォーム自体は開いたままにする(このボタンの操作は「保存」「キャンセル」に影響しない)
+- クリック時: 即座に`postJson('/api/update-metadata', { id: item.id, regenerateThumbnail: true })`を呼ぶ(`title`/`tags`/`description`は含めない)。通信中は「編集」「削除」ボタンも無効化する(逆に削除の通信中もこのボタンを無効化する)。編集・削除のどちらかが先に行を差し替え・削除してしまうと、後から届くこのリクエストの結果が見えない要素に書き込まれてしまうため(`deleteItem`が編集ボタンを無効化しているのと同じ理由)
+  - 404(`no such pdf`)は他の操作と同じく削除済みとして扱い、一覧から取り除く
+  - それ以外の失敗は、ボタンの下に案内文でエラーメッセージを表示し、再度押せるようにする(保存・削除と同じ体裁)
 
 ### 7. 既存のCLIバックフィル手順との関係
 
-[pdf-thumbnail-design.md](pdf-thumbnail-design.md)決定事項8のCLI手動invoke手順は変更せず残す(複数件をまとめて処理したい場合や、Web UIにアクセスできない状況での代替手段として引き続き有効)。本機能により、**単発の取り直しは通常こちらのUIで足りる**ようになるため、READMEのバックフィル手順に「1件だけ取り直したい場合は編集画面の「サムネイルを再取得」でも可能」という一文を追記する。CLIから`{"id": "...", "force": true}`を直接渡せば、既に`thumbnailKey`を持つエントリの強制再生成もCLIから行える(決定事項4でLambda側がサポートするため、追加の実装は不要。READMEに一言追記する)。
+[pdf-thumbnail-design.md](pdf-thumbnail-design.md)決定事項8のCLI手動invoke手順は変更せず残す(複数件をまとめて処理したい場合や、Web UIにアクセスできない状況での代替手段として引き続き有効)。本機能により、**単発の取り直しは通常こちらのUIで足りる**ようになるため、READMEのバックフィル手順に「1件だけ取り直したい場合は一覧の「サムネイルを再取得」でも可能」という一文を追記する。CLIから`{"id": "...", "force": true}`を直接渡せば、既に`thumbnailKey`を持つエントリの強制再生成もCLIから行える(決定事項4でLambda側がサポートするため、追加の実装は不要。READMEに一言追記する)。
 
 ### 8. エラー・ステータスコード
 
@@ -122,7 +126,7 @@ flowchart LR
 - `lambda/update-metadata/handler.test.ts`: `regenerateThumbnail: true`のみを指定した場合に`generate-thumbnail`が`{id, force: true}`で非同期invokeされること、`title`等と同時指定でも両方が反映されること、`regenerateThumbnail`が`true`以外(`false`・文字列等)は400になること、`title`/`tags`/`description`/`regenerateThumbnail`のいずれも無ければ400のままであること、404/409の場合はinvokeされないこと、invoke失敗(モック)がハンドラ自体を失敗させないことを偽Lambdaクライアントで検証する
 - `lambda/generate-thumbnail/handler.test.ts`: `force: true`で既に`thumbnailKey`があってもスキップされず再生成されること、`force`無しでは従来通りスキップされること(既存テストの回帰)、既存の`thumbnailKey`を上書きした場合のみCloudFront invalidationが呼ばれること(`thumbnailKey`が未設定だった初回生成では`force`でも呼ばれないこと)、invalidation失敗時はthrowされる(DLQ対象になる)こと、`force`でも他のチェック(存在しない・`pending`・`key`不一致)は変わらず効くことを検証する
 - `cdk/test/pdf-archive-stack.test.ts`: `generate-thumbnail`の権限に`cloudfront:CreateInvalidation`(スコープ確認)と`ssm:GetParameter`(対象パラメータの確認)が追加されたこと(既存の「no CloudFront/SSM access」テストの更新)、`s3:DeleteObject`は引き続き持たないこと、`update-metadata`が`generate-thumbnail`への`lambda:InvokeFunction`を持つこと。**既存の「update-manifest is granted lambda:InvokeFunction on generate-thumbnail only...」テスト(`update-manifest`以外の全ポリシーに`lambda:Invoke*`が無いことを確認している)は、`update-metadata`もこの権限を持つようになるため、「`update-manifest`と`update-metadata`の2つだけが持つ」に更新する**(更新し忘れるとこのPRで既存テストが落ちる)
-- 実機確認: 編集画面から「サムネイルを再取得」を押して、①数秒〜数十秒後に一覧のサムネイルが更新されること(意図的に別の画像に差し替わったことが分かりにくい場合は、CloudFrontの当該パスのinvalidation履歴で確認する)、②`thumbnailKey`が無いエントリでもこのボタンで新規に取得できること、③CLIから`{"id": "...", "force": true}`で同様に再取得できること
+- 実機確認: 一覧から「サムネイルを再取得」を押して、①数秒〜数十秒後に一覧のサムネイルが更新されること(意図的に別の画像に差し替わったことが分かりにくい場合は、CloudFrontの当該パスのinvalidation履歴で確認する)、②`thumbnailKey`が無いエントリでもこのボタンで新規に取得できること、③CLIから`{"id": "...", "force": true}`で同様に再取得できること
 
 ## 実装Issueの作業内容(案)
 
@@ -130,7 +134,7 @@ flowchart LR
 - `lambda/generate-thumbnail`: `force`フラグの追加、CloudFront invalidation、`index.ts`への`CloudFrontClient`・`getDistributionId`(共通化後)の追加
 - `lambda/update-metadata`: `regenerateThumbnail`のパース・バリデーション、`generate-thumbnail`への非同期invoke追加
 - CDK: `generate-thumbnail`への`cloudfront:CreateInvalidation`・`ssm:GetParameter`権限追加、`update-metadata`への`generateThumbnailFn.grantInvoke`追加、CDKテストの更新
-- Web: 編集フォームへの「サムネイルを再取得」ボタン追加
+- Web: 一覧への「サムネイルを再取得」ボタン追加
 - READMEの更新(バックフィル手順への追記。決定事項7)
 - テスト追加、実機確認
 

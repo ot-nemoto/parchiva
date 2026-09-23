@@ -180,60 +180,19 @@ export class PdfArchiveStack extends Stack {
     dataBucket.grantRead(deletePdfFn, MANIFEST_KEY);
     dataBucket.grantPut(deletePdfFn, MANIFEST_KEY);
     dataBucket.grantDelete(deletePdfFn, `${OBJECTS_PREFIX}*`);
-    // Neither resource below may reference the distribution: this function is
-    // the origin of the distribution's /api/delete-pdf behavior, and CDK makes
-    // every function depend on its role's policy, so a distribution-ID
-    // reference here would be circular (docs/delete-pdf-design.md decision 3).
-    // distribution/* is scoped to this account; it has a single distribution.
-    deletePdfFn.addToRolePolicy(
-      new PolicyStatement({
-        actions: ["cloudfront:CreateInvalidation"],
-        resources: [
-          `arn:${Aws.PARTITION}:cloudfront::${this.account}:distribution/*`,
-        ],
-      }),
-    );
-    deletePdfFn.addToRolePolicy(
-      new PolicyStatement({
-        actions: ["ssm:GetParameter"],
-        resources: [
-          `arn:${Aws.PARTITION}:ssm:${this.region}:${this.account}:parameter${DISTRIBUTION_ID_PARAMETER_NAME}`,
-        ],
-      }),
-    );
+    this.grantDistributionAccess(deletePdfFn);
     const deletePdfFunctionUrl = deletePdfFn.addFunctionUrl({
-      authType: FunctionUrlAuthType.AWS_IAM,
-    });
-
-    // Updates a confirmed PDF's title/tags/description in manifest.json (see
-    // docs/update-metadata-design.md). It only ever rewrites the manifest, so
-    // that's all it can touch: no access to the PDFs, CloudFront or SSM.
-    const updateMetadataFn = new NodejsFunction(
-      this,
-      "UpdateMetadataFunction",
-      {
-        functionName: `${NAMING_PREFIX}-update-metadata`,
-        entry: join(__dirname, "../../lambda/update-metadata/index.ts"),
-        handler: "handler",
-        timeout: Duration.seconds(10),
-        memorySize: 256,
-        environment: {
-          DATA_BUCKET_NAME: dataBucket.bucketName,
-        },
-      },
-    );
-    dataBucket.grantRead(updateMetadataFn, MANIFEST_KEY);
-    dataBucket.grantPut(updateMetadataFn, MANIFEST_KEY);
-    const updateMetadataFunctionUrl = updateMetadataFn.addFunctionUrl({
       authType: FunctionUrlAuthType.AWS_IAM,
     });
 
     // Rasterizes a confirmed PDF's first page to a JPEG thumbnail (see
     // docs/pdf-thumbnail-design.md). Invoked asynchronously by
-    // update-manifest right after each confirm (decision 2 below), or
-    // manually for backfill (decision 8). Sized well above the other Lambdas
-    // - and given a pinned architecture + Ghostscript Layer - specifically
-    // for running Ghostscript on PDFs up to ~500MB (decision 6).
+    // update-manifest right after each confirm (decision 2 below), by
+    // update-metadata when a viewer asks to regenerate one (docs/thumbnail-
+    // regenerate-design.md decision 3), or manually for backfill (decision
+    // 8). Sized well above the other Lambdas - and given a pinned
+    // architecture + Ghostscript Layer - specifically for running Ghostscript
+    // on PDFs up to ~500MB (decision 6).
     //
     // The version number was last verified against the live ARN with
     // `aws lambda get-layer-version --layer-name arn:aws:lambda:<region>:764866452798:layer:ghostscript-arm64 --version-number <N> --region <region>`
@@ -263,6 +222,7 @@ export class PdfArchiveStack extends Stack {
         layers: [ghostscriptLayer],
         environment: {
           DATA_BUCKET_NAME: dataBucket.bucketName,
+          DISTRIBUTION_ID_PARAMETER_NAME,
         },
         onFailure: new SqsDestination(generateThumbnailDlq),
       },
@@ -273,6 +233,37 @@ export class PdfArchiveStack extends Stack {
     dataBucket.grantPut(generateThumbnailFn, `${OBJECTS_PREFIX}*`);
     dataBucket.grantRead(generateThumbnailFn, MANIFEST_KEY);
     dataBucket.grantPut(generateThumbnailFn, MANIFEST_KEY);
+    // Only needed to invalidate a regenerated thumbnail's CloudFront path
+    // (docs/thumbnail-regenerate-design.md decision 5).
+    this.grantDistributionAccess(generateThumbnailFn);
+
+    // Updates a confirmed PDF's title/tags/description in manifest.json (see
+    // docs/update-metadata-design.md). It only ever rewrites the manifest -
+    // no access to the PDFs, CloudFront or SSM - plus (see docs/thumbnail-
+    // regenerate-design.md decision 3) permission to invoke generate-thumbnail
+    // when a request asks to regenerate the thumbnail.
+    const updateMetadataFn = new NodejsFunction(
+      this,
+      "UpdateMetadataFunction",
+      {
+        functionName: `${NAMING_PREFIX}-update-metadata`,
+        entry: join(__dirname, "../../lambda/update-metadata/index.ts"),
+        handler: "handler",
+        timeout: Duration.seconds(10),
+        memorySize: 256,
+        environment: {
+          DATA_BUCKET_NAME: dataBucket.bucketName,
+          GENERATE_THUMBNAIL_FUNCTION_NAME: generateThumbnailFn.functionName,
+        },
+      },
+    );
+    dataBucket.grantRead(updateMetadataFn, MANIFEST_KEY);
+    dataBucket.grantPut(updateMetadataFn, MANIFEST_KEY);
+    // Fire-and-forget invoke only (decision 3) - no S3/manifest access needed.
+    generateThumbnailFn.grantInvoke(updateMetadataFn);
+    const updateMetadataFunctionUrl = updateMetadataFn.addFunctionUrl({
+      authType: FunctionUrlAuthType.AWS_IAM,
+    });
 
     const updateManifestDlq = new Queue(this, "UpdateManifestDlq", {
       enforceSSL: true,
@@ -565,13 +556,14 @@ export class PdfArchiveStack extends Stack {
       updateMetadataFn,
     );
 
-    // delete-pdf reads this at runtime (see DISTRIBUTION_ID_PARAMETER_NAME in
-    // config.ts for why it can't be passed in directly).
+    // delete-pdf and generate-thumbnail read this at runtime (see
+    // DISTRIBUTION_ID_PARAMETER_NAME in config.ts for why it can't be passed
+    // in directly).
     new StringParameter(this, "DistributionIdParameter", {
       parameterName: DISTRIBUTION_ID_PARAMETER_NAME,
       stringValue: distribution.distributionId,
       description:
-        "CloudFront distribution ID, read by delete-pdf to invalidate cached PDFs.",
+        "CloudFront distribution ID, read by delete-pdf and generate-thumbnail to invalidate cached objects.",
     });
 
     new CfnOutput(this, "DistributionDomainName", {
@@ -597,5 +589,31 @@ export class PdfArchiveStack extends Stack {
         "/common.js",
       ],
     });
+  }
+
+  // Grants a function permission to invalidate this stack's one distribution
+  // and to read its ID from SSM (see docs/delete-pdf-design.md decision 3 for
+  // why the ID can't be passed in directly: a function that's itself an
+  // origin of the distribution would create a circular stack dependency).
+  // distribution/* is scoped to this account, which has a single
+  // distribution. Shared by delete-pdf and generate-thumbnail (docs/
+  // thumbnail-regenerate-design.md decision 5).
+  private grantDistributionAccess(fn: NodejsFunction): void {
+    fn.addToRolePolicy(
+      new PolicyStatement({
+        actions: ["cloudfront:CreateInvalidation"],
+        resources: [
+          `arn:${Aws.PARTITION}:cloudfront::${this.account}:distribution/*`,
+        ],
+      }),
+    );
+    fn.addToRolePolicy(
+      new PolicyStatement({
+        actions: ["ssm:GetParameter"],
+        resources: [
+          `arn:${Aws.PARTITION}:ssm:${this.region}:${this.account}:parameter${DISTRIBUTION_ID_PARAMETER_NAME}`,
+        ],
+      }),
+    );
   }
 }
