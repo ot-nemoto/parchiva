@@ -284,6 +284,11 @@ function renderEditForm(item, onRemoved) {
 
   const thumbnailActions = document.createElement("div");
   thumbnailActions.className = "thumbnail-actions";
+  // Shows what "再取得" would replace; absent for an entry with none yet
+  // (the button still works - it just generates for the first time).
+  if (item.thumbnailKey) {
+    thumbnailActions.appendChild(renderThumbnail(item.thumbnailKey));
+  }
   const regenerateButton = document.createElement("button");
   regenerateButton.type = "button";
   regenerateButton.className = "regenerate-thumbnail-btn";

@@ -402,6 +402,12 @@ main {
   cursor: default;
 }
 
+.thumbnail-actions {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+
 .regenerate-thumbnail-btn {
   padding: 0;
   font: inherit;
