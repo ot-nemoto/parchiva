@@ -79,8 +79,9 @@ flowchart LR
 
 - `eligibility`の「既に`thumbnailKey`がある場合はスキップ」というチェックのみ、`force`が真の場合はスキップしない。他のチェック(idが存在するか・`confirmed`か・`key`が`objects/{id}.pdf`と一致するか)は`force`でも変わらず適用する(誤ったidでの`force`呼び出しに対する防御はそのまま効く)
 - 保存先キーは変えない: [pdf-thumbnail-design.md](pdf-thumbnail-design.md)決定事項3の通り常に`objects/{id}-thumb.jpg`に上書きする(`force`時に別名の新しいキーを作る方式は、キーの世代管理や旧ファイルの削除ロジックが余計に必要になるため採らない)
-- **CloudFront invalidation(NEW)**: `force`によって既存のサムネイルを上書きした場合、`delete-pdf`([docs/delete-pdf-design.md](delete-pdf-design.md))と同じ`cloudfront:CreateInvalidation`(`Paths: ["/objects/{id}-thumb.jpg"]`)を1回実行する。`objects/*`は365日キャッシュ([pdf-thumbnail-design.md](pdf-thumbnail-design.md)決定事項3)のため、同じキーに上書きするだけでは既にキャッシュ済みのクライアント・エッジに新しい画像が反映されない。**通常の(`force`無し)初回生成では行わない**(そのURLは生成前は存在しないため、キャッシュされ得ない=invalidateする意味が無い)
-- **呼び出し順序**: PutObject(サムネイル上書き)→`manifest.json`書き込み(既存のロジックのまま。値は変わらないことが多いが無条件で書き込む)→CloudFront invalidation(`force`の場合のみ)。invalidation自体が失敗した場合は`delete-pdf`と同様に`try/catch`で囲まず、そのままLambdaの失敗として扱う(自動リトライ・DLQへ。サムネイル自体は正しく保存済みだが、キャッシュが古いまま残るため、運用者に気付いてほしい失敗として扱う)
+- **CloudFront invalidation(NEW)**: `force`呼び出しの直前に`entry.thumbnailKey`が既に設定されていた(=既存のサムネイルを上書きした)場合のみ、`delete-pdf`([docs/delete-pdf-design.md](delete-pdf-design.md))と同じ`cloudfront:CreateInvalidation`(`Paths: ["/objects/{id}-thumb.jpg"]`)を1回実行する。`objects/*`は365日キャッシュ([pdf-thumbnail-design.md](pdf-thumbnail-design.md)決定事項3)のため、同じキーに上書きするだけでは既にキャッシュ済みのクライアント・エッジに新しい画像が反映されない。**判定は「上書きしたかどうか」であり、`force`かどうかではない**: `force`呼び出しでも`thumbnailKey`が未設定(まだ一度も生成されていない)エントリに対する初回生成では行わない(そのURLはそれまでキャッシュされ得ないため、invalidateする意味が無い。決定事項6のボタンは`thumbnailKey`の有無を区別せず常に`force: true`を送るため、この判定をLambda側に置くことで無駄なinvalidationを避ける)
+- **呼び出し順序**: PutObject(サムネイル上書き)→`manifest.json`書き込み(既存のロジックのまま。値は変わらないことが多いが無条件で書き込む)→CloudFront invalidation(上書き時のみ)。invalidation自体が失敗した場合は`delete-pdf`と同様に`try/catch`で囲まず、そのままLambdaの失敗として扱う(自動リトライ・DLQへ。サムネイル自体は正しく保存済みだが、キャッシュが古いまま残るため、運用者に気付いてほしい失敗として扱う)
+- **`force`のラスタライズ中に同じPDFが`delete-pdf`で削除された場合**: PutObjectは(通常の生成と同じく)無条件に実行されるため、`delete-pdf`が削除・CloudFront無効化まで完全に終わった**後**にこのPutObjectが走ると、`manifest.json`に参照が残らないサムネイル画像だけがS3上に復活し、そのURLを知っている人には配信され続け得る(`manifest.json`の再確認はこのPutObjectより後に行われるため、書き込み自体は防げない)。[pdf-thumbnail-design.md](pdf-thumbnail-design.md)決定事項9で既に許容した「生成と削除の競合でサムネイルが孤立して残る」と同じ性質のレアケース(手動操作同士が数分の窓で競合する必要があり、個人・単独運用者の利用形態では発生頻度・影響とも極めて小さい)として、追加の対策は行わず許容する
 
 ### 5. `generate-thumbnail`の権限拡張
 
@@ -91,7 +92,9 @@ flowchart LR
 | CloudFrontディストリビューション(`distribution/*`。このアカウントには1つしか無い) | `cloudfront:CreateInvalidation` | 決定事項4のinvalidation |
 | SSMパラメータ(`DISTRIBUTION_ID_PARAMETER_NAME`) | `ssm:GetParameter` | ディストリビューションIDの取得(`delete-pdf`と同じ理由。このLambda自身が`update-metadata`経由で間接的にCloudFrontの外から呼ばれる構成ではないため循環依存の心配は無いが、ディストリビューションIDを直接環境変数で渡す配線を`generate-thumbnail`用に別途作るより、既存のSSMパラメータをそのまま読む方が単純) |
 
-`s3:DeleteObject`は引き続き付与しない(同じキーへの上書きのみで、削除は発生しない)。`lambda/generate-thumbnail/index.ts`に`delete-pdf/index.ts`と同内容の`getDistributionId`(SSM読み取り)を実装する。**共通化はしない**(2つ目の重複時点で`lambda/common`への切り出しを検討する運用は他の共通化(update-metadata-design.md決定事項1)でも踏襲しており、3箇所目が出た時点で再検討する)。
+`s3:DeleteObject`は引き続き付与しない(同じキーへの上書きのみで、削除は発生しない)。
+
+**共通化する**: `getDistributionId`(SSM読み取り)は現在`delete-pdf/index.ts`にしか無いが、この機能で`generate-thumbnail/index.ts`にも同じ実装が必要になり2箇所目の重複になる。[docs/update-metadata-design.md](update-metadata-design.md)決定事項1で`parseJsonPost`・タイトルの検証を`delete-pdf`と`update-metadata`の2箇所目が出た時点で`lambda/common`に切り出した前例に揃え、`getDistributionId`を`lambda/common/distribution.ts`に切り出し、`delete-pdf/index.ts`もこれを使うように更新する(パラメータ名`DISTRIBUTION_ID_PARAMETER_NAME`は変更しない)。
 
 ### 6. UI
 
@@ -117,13 +120,14 @@ flowchart LR
 ## テスト方針
 
 - `lambda/update-metadata/handler.test.ts`: `regenerateThumbnail: true`のみを指定した場合に`generate-thumbnail`が`{id, force: true}`で非同期invokeされること、`title`等と同時指定でも両方が反映されること、`regenerateThumbnail`が`true`以外(`false`・文字列等)は400になること、`title`/`tags`/`description`/`regenerateThumbnail`のいずれも無ければ400のままであること、404/409の場合はinvokeされないこと、invoke失敗(モック)がハンドラ自体を失敗させないことを偽Lambdaクライアントで検証する
-- `lambda/generate-thumbnail/handler.test.ts`: `force: true`で既に`thumbnailKey`があってもスキップされず再生成されること、`force`無しでは従来通りスキップされること(既存テストの回帰)、`force`時のみCloudFront invalidationが呼ばれること(`force`無しでは呼ばれないこと)、invalidation失敗時はthrowされる(DLQ対象になる)こと、`force`でも他のチェック(存在しない・`pending`・`key`不一致)は変わらず効くことを検証する
-- `cdk/test/pdf-archive-stack.test.ts`: `generate-thumbnail`の権限に`cloudfront:CreateInvalidation`(スコープ確認)と`ssm:GetParameter`(対象パラメータの確認)が追加されたこと(既存の「no CloudFront/SSM access」テストの更新)、`s3:DeleteObject`は引き続き持たないこと、`update-metadata`が`generate-thumbnail`への`lambda:InvokeFunction`を持つこと
+- `lambda/generate-thumbnail/handler.test.ts`: `force: true`で既に`thumbnailKey`があってもスキップされず再生成されること、`force`無しでは従来通りスキップされること(既存テストの回帰)、既存の`thumbnailKey`を上書きした場合のみCloudFront invalidationが呼ばれること(`thumbnailKey`が未設定だった初回生成では`force`でも呼ばれないこと)、invalidation失敗時はthrowされる(DLQ対象になる)こと、`force`でも他のチェック(存在しない・`pending`・`key`不一致)は変わらず効くことを検証する
+- `cdk/test/pdf-archive-stack.test.ts`: `generate-thumbnail`の権限に`cloudfront:CreateInvalidation`(スコープ確認)と`ssm:GetParameter`(対象パラメータの確認)が追加されたこと(既存の「no CloudFront/SSM access」テストの更新)、`s3:DeleteObject`は引き続き持たないこと、`update-metadata`が`generate-thumbnail`への`lambda:InvokeFunction`を持つこと。**既存の「update-manifest is granted lambda:InvokeFunction on generate-thumbnail only...」テスト(`update-manifest`以外の全ポリシーに`lambda:Invoke*`が無いことを確認している)は、`update-metadata`もこの権限を持つようになるため、「`update-manifest`と`update-metadata`の2つだけが持つ」に更新する**(更新し忘れるとこのPRで既存テストが落ちる)
 - 実機確認: 編集画面から「サムネイルを再取得」を押して、①数秒〜数十秒後に一覧のサムネイルが更新されること(意図的に別の画像に差し替わったことが分かりにくい場合は、CloudFrontの当該パスのinvalidation履歴で確認する)、②`thumbnailKey`が無いエントリでもこのボタンで新規に取得できること、③CLIから`{"id": "...", "force": true}`で同様に再取得できること
 
 ## 実装Issueの作業内容(案)
 
-- `lambda/generate-thumbnail`: `force`フラグの追加、CloudFront invalidation、`index.ts`への`CloudFrontClient`・`getDistributionId`の追加
+- `lambda/common/distribution.ts`への`getDistributionId`の切り出し(`delete-pdf/index.ts`を更新)
+- `lambda/generate-thumbnail`: `force`フラグの追加、CloudFront invalidation、`index.ts`への`CloudFrontClient`・`getDistributionId`(共通化後)の追加
 - `lambda/update-metadata`: `regenerateThumbnail`のパース・バリデーション、`generate-thumbnail`への非同期invoke追加
 - CDK: `generate-thumbnail`への`cloudfront:CreateInvalidation`・`ssm:GetParameter`権限追加、`update-metadata`への`generateThumbnailFn.grantInvoke`追加、CDKテストの更新
 - Web: 編集フォームへの「サムネイルを再取得」ボタン追加
