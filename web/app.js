@@ -67,12 +67,16 @@ function parsedTimeOrOldest(dateString) {
   return Number.isNaN(time) ? -Infinity : time;
 }
 
-function renderItem(item, onRemoved) {
+function renderItem(
+  item,
+  onRemoved,
+  { bustThumbnail = false, awaitingReload = false } = {},
+) {
   const li = document.createElement("li");
   li.className = "item";
 
   if (item.thumbnailKey) {
-    li.appendChild(renderThumbnail(item.thumbnailKey));
+    li.appendChild(renderThumbnail(item.thumbnailKey, { bust: bustThumbnail }));
   }
 
   // Everything but the thumbnail lives in one wrapper: .item becomes a flex
@@ -123,7 +127,15 @@ function renderItem(item, onRemoved) {
   const regenerateButton = document.createElement("button");
   regenerateButton.type = "button";
   regenerateButton.className = "regenerate-thumbnail-btn";
-  regenerateButton.textContent = "サムネイルを再取得";
+  // "reload" mode (see regenerateThumbnail/reloadThumbnail below): a prior
+  // request in this session already asked for a regeneration, so a further
+  // click re-checks this entry instead of asking again.
+  if (awaitingReload) {
+    regenerateButton.textContent = "サムネイルを再読み込み";
+    regenerateButton.dataset.mode = "reload";
+  } else {
+    regenerateButton.textContent = "サムネイルを再取得";
+  }
   actions.appendChild(regenerateButton);
 
   // Kept at the far end of the row (see .item-delete) so it isn't easy to hit
@@ -149,14 +161,19 @@ function renderItem(item, onRemoved) {
     li.replaceWith(renderEditForm(item, onRemoved));
   });
   regenerateButton.addEventListener("click", () => {
-    regenerateThumbnail(item, {
+    const args = {
       li,
       editButton,
       deleteButton,
       regenerateButton,
       regenerateNotice,
       onRemoved,
-    });
+    };
+    if (regenerateButton.dataset.mode === "reload") {
+      reloadThumbnail(item, args);
+    } else {
+      regenerateThumbnail(item, args);
+    }
   });
   deleteButton.addEventListener("click", () => {
     deleteItem(item, {
@@ -172,10 +189,14 @@ function renderItem(item, onRemoved) {
   return li;
 }
 
-function renderThumbnail(thumbnailKey) {
+function renderThumbnail(thumbnailKey, { bust = false } = {}) {
   const img = document.createElement("img");
   img.className = "item-thumbnail";
-  img.src = `/${thumbnailKey}`;
+  // A cache-busting query string only matters when checking after a
+  // regenerate (see reloadThumbnail): the S3 key never changes, so without
+  // this the browser's own HTTP cache can keep showing the old image even
+  // after CloudFront's invalidation has taken effect.
+  img.src = bust ? `/${thumbnailKey}?t=${Date.now()}` : `/${thumbnailKey}`;
   img.loading = "lazy";
   img.alt = "";
   // A thumbnailKey can point at an object that's missing or corrupt (see
@@ -264,18 +285,83 @@ async function regenerateThumbnail(
     }
     regenerateNotice.className = "item-notice";
     regenerateNotice.textContent =
-      "リクエストしました。数秒〜数十秒後に再読み込みしてください。";
+      "リクエストしました。数秒〜数十秒後に、下のボタンでこの項目だけ確認できます。";
     regenerateNotice.hidden = false;
+    // Swap into "reload" mode (see reloadThumbnail below) instead of
+    // resetting back to this same label - a further click should check
+    // whether it's done, not ask again.
+    regenerateButton.textContent = "サムネイルを再読み込み";
+    regenerateButton.dataset.mode = "reload";
+    editButton.disabled = false;
+    deleteButton.disabled = false;
+    regenerateButton.disabled = false;
+    return;
   } catch (error) {
     console.error(error);
     regenerateNotice.className = "item-error";
     regenerateNotice.textContent = `再取得のリクエストに失敗しました(${error.message})。もう一度お試しください。`;
     regenerateNotice.hidden = false;
-  } finally {
+  }
+  editButton.disabled = false;
+  deleteButton.disabled = false;
+  regenerateButton.disabled = false;
+  regenerateButton.textContent = "サムネイルを再取得";
+}
+
+// Re-fetches just this entry (not the whole page) after a regenerate request
+// and re-renders its row from the fresh data, so a visitor can check without
+// losing their scroll position or re-fetching every other PDF's thumbnail.
+// Stays in "reload" mode afterward (see renderItem's awaitingReload) since
+// generation may still not be done yet - a further click checks again rather
+// than silently falling back to requesting another regeneration.
+async function reloadThumbnail(
+  item,
+  {
+    li,
+    editButton,
+    deleteButton,
+    regenerateButton,
+    regenerateNotice,
+    onRemoved,
+  },
+) {
+  editButton.disabled = true;
+  deleteButton.disabled = true;
+  regenerateButton.disabled = true;
+  regenerateButton.textContent = "確認中…";
+  try {
+    const response = await fetch("/manifest.json", { cache: "no-store" });
+    if (!response.ok) {
+      throw new Error(`manifest.json fetch failed: ${response.status}`);
+    }
+    const manifest = await response.json();
+    const fresh = Array.isArray(manifest.items)
+      ? manifest.items.find(
+          (candidate) =>
+            candidate.id === item.id && candidate.status === "confirmed",
+        )
+      : undefined;
+    if (!fresh) {
+      // Deleted elsewhere in the meantime.
+      li.remove();
+      onRemoved();
+      return;
+    }
+    li.replaceWith(
+      renderItem(fresh, onRemoved, {
+        bustThumbnail: true,
+        awaitingReload: true,
+      }),
+    );
+  } catch (error) {
+    console.error(error);
+    regenerateNotice.className = "item-error";
+    regenerateNotice.textContent = `確認に失敗しました(${error.message})。もう一度お試しください。`;
+    regenerateNotice.hidden = false;
     editButton.disabled = false;
     deleteButton.disabled = false;
     regenerateButton.disabled = false;
-    regenerateButton.textContent = "サムネイルを再取得";
+    regenerateButton.textContent = "サムネイルを再読み込み";
   }
 }
 
