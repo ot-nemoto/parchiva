@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { LambdaClient } from "@aws-sdk/client-lambda";
 import type { S3Client } from "@aws-sdk/client-s3";
 import { PDF_CONTENT_TYPE } from "../../cdk/lib/config";
 import type { Manifest, ManifestEntry } from "../common/manifest";
@@ -8,6 +9,7 @@ import { createHandler } from "./handler";
 
 const ID_A = "a".repeat(32);
 const ID_B = "b".repeat(32);
+const FUNCTION_NAME = "pdf-archive-generate-thumbnail";
 
 function makeEntry(
   id: string,
@@ -78,8 +80,50 @@ function makeFakeS3(initial: Manifest, options: FakeOptions = {}) {
   return { s3, getManifest: () => manifest, putCount: () => putCount };
 }
 
-function makeHandler(fake: ReturnType<typeof makeFakeS3>) {
-  return createHandler({ s3: fake.s3, bucket: "bucket" });
+interface LambdaFakeOptions {
+  invokeFails?: boolean;
+}
+
+function makeFakeLambda(options: LambdaFakeOptions = {}) {
+  const invocations: Array<{
+    functionName: string;
+    payload: unknown;
+    type: string;
+  }> = [];
+  const lambda = {
+    send: async (command: {
+      constructor: { name: string };
+      input: Record<string, unknown>;
+    }) => {
+      if (command.constructor.name !== "InvokeCommand") {
+        throw new Error(
+          `unexpected Lambda command ${command.constructor.name}`,
+        );
+      }
+      if (options.invokeFails) {
+        throw new Error("invoke throttled");
+      }
+      invocations.push({
+        functionName: command.input.FunctionName as string,
+        payload: JSON.parse(command.input.Payload as string),
+        type: command.input.InvocationType as string,
+      });
+      return {};
+    },
+  } as unknown as LambdaClient;
+  return { lambda, invocations };
+}
+
+function makeHandler(
+  fake: ReturnType<typeof makeFakeS3>,
+  fakeLambda: ReturnType<typeof makeFakeLambda> = makeFakeLambda(),
+) {
+  return createHandler({
+    s3: fake.s3,
+    lambda: fakeLambda.lambda,
+    bucket: "bucket",
+    generateThumbnailFunctionName: FUNCTION_NAME,
+  });
 }
 
 type Result = { statusCode: number; body: string };
@@ -489,6 +533,101 @@ test("persistent write conflicts end in a 500 rather than a lost update", async 
 
   assert.equal(statusOf(result), 500);
   assert.equal(entryA(fake).title, "title-a");
+});
+
+test("regenerateThumbnail: true alone invokes generate-thumbnail with force, without changing title/tags/description", async () => {
+  const fake = makeFakeS3(manifestOf(makeEntry(ID_A, { title: "unchanged" })));
+  const fakeLambda = makeFakeLambda();
+
+  const result = await makeHandler(
+    fake,
+    fakeLambda,
+  )(makeJsonPostEvent({ id: ID_A, regenerateThumbnail: true }));
+
+  assert.equal(statusOf(result), 200);
+  assert.equal(bodyOf(result).title, "unchanged");
+  assert.equal(fake.putCount(), 0);
+  assert.deepEqual(fakeLambda.invocations, [
+    {
+      functionName: FUNCTION_NAME,
+      payload: { id: ID_A, force: true },
+      type: "Event",
+    },
+  ]);
+});
+
+test("regenerateThumbnail: true combined with a title change applies both", async () => {
+  const fake = makeFakeS3(manifestOf(makeEntry(ID_A, { title: "old" })));
+  const fakeLambda = makeFakeLambda();
+
+  const result = await makeHandler(
+    fake,
+    fakeLambda,
+  )(makeJsonPostEvent({ id: ID_A, title: "new", regenerateThumbnail: true }));
+
+  assert.equal(statusOf(result), 200);
+  assert.equal(entryA(fake).title, "new");
+  assert.deepEqual(fakeLambda.invocations, [
+    {
+      functionName: FUNCTION_NAME,
+      payload: { id: ID_A, force: true },
+      type: "Event",
+    },
+  ]);
+});
+
+for (const value of [false, "true", 1, null]) {
+  test(`regenerateThumbnail: ${JSON.stringify(value)} is rejected with 400 and nothing is invoked`, async () => {
+    const fake = makeFakeS3(manifestOf(makeEntry(ID_A)));
+    const fakeLambda = makeFakeLambda();
+
+    const result = await makeHandler(
+      fake,
+      fakeLambda,
+    )(makeJsonPostEvent({ id: ID_A, regenerateThumbnail: value }));
+
+    assert.equal(statusOf(result), 400);
+    assert.equal(fake.putCount(), 0);
+    assert.deepEqual(fakeLambda.invocations, []);
+  });
+}
+
+test("an unknown id never invokes generate-thumbnail even with regenerateThumbnail: true", async () => {
+  const fake = makeFakeS3(manifestOf(makeEntry(ID_B)));
+  const fakeLambda = makeFakeLambda();
+
+  const result = await makeHandler(
+    fake,
+    fakeLambda,
+  )(makeJsonPostEvent({ id: ID_A, regenerateThumbnail: true }));
+
+  assert.equal(statusOf(result), 404);
+  assert.deepEqual(fakeLambda.invocations, []);
+});
+
+test("a pending entry never invokes generate-thumbnail even with regenerateThumbnail: true", async () => {
+  const fake = makeFakeS3(manifestOf(makeEntry(ID_A, { status: "pending" })));
+  const fakeLambda = makeFakeLambda();
+
+  const result = await makeHandler(
+    fake,
+    fakeLambda,
+  )(makeJsonPostEvent({ id: ID_A, regenerateThumbnail: true }));
+
+  assert.equal(statusOf(result), 409);
+  assert.deepEqual(fakeLambda.invocations, []);
+});
+
+test("an invoke failure (e.g. throttling) doesn't fail the request - the metadata update already succeeded", async () => {
+  const fake = makeFakeS3(manifestOf(makeEntry(ID_A)));
+  const fakeLambda = makeFakeLambda({ invokeFails: true });
+
+  const result = await makeHandler(
+    fake,
+    fakeLambda,
+  )(makeJsonPostEvent({ id: ID_A, regenerateThumbnail: true }));
+
+  assert.equal(statusOf(result), 200);
 });
 
 test("requests failing the shared JSON POST checks are rejected before the manifest is touched", async () => {

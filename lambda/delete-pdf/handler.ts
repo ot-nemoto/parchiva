@@ -1,13 +1,11 @@
-import {
-  type CloudFrontClient,
-  CreateInvalidationCommand,
-} from "@aws-sdk/client-cloudfront";
+import type { CloudFrontClient } from "@aws-sdk/client-cloudfront";
 import { DeleteObjectCommand, type S3Client } from "@aws-sdk/client-s3";
 import type {
   APIGatewayProxyEventV2,
   APIGatewayProxyResultV2,
 } from "aws-lambda";
 import { OBJECTS_PREFIX } from "../../cdk/lib/config";
+import { invalidateCloudFrontPaths } from "../common/distribution";
 import {
   HttpError,
   jsonResponse,
@@ -95,14 +93,11 @@ async function handleRequest(
   if (entry.thumbnailKey) {
     paths.push(`/${entry.thumbnailKey}`);
   }
-  await cloudfront.send(
-    new CreateInvalidationCommand({
-      DistributionId: distributionId,
-      InvalidationBatch: {
-        CallerReference: `${id}-${Date.now()}`,
-        Paths: { Quantity: paths.length, Items: paths },
-      },
-    }),
+  await invalidateCloudFrontPaths(
+    cloudfront,
+    distributionId,
+    `${id}-${Date.now()}`,
+    paths,
   );
 
   await updateManifest(s3, bucket, (current) => {

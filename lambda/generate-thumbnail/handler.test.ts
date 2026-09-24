@@ -5,6 +5,7 @@ import { test } from "node:test";
 import type { S3Client } from "@aws-sdk/client-s3";
 import { PDF_CONTENT_TYPE } from "../../cdk/lib/config";
 import type { Manifest, ManifestEntry } from "../common/manifest";
+import { makeFakeCloudFront } from "../common/test-support";
 import { createHandler } from "./handler";
 
 const ID_A = "a".repeat(32);
@@ -127,8 +128,15 @@ function makeHandler(
   ) => {
     await writeFile(output, Buffer.from("fake jpeg bytes"));
   },
+  cloudfrontFake: ReturnType<typeof makeFakeCloudFront> = makeFakeCloudFront(),
 ) {
-  return createHandler({ s3: fake.s3, bucket: "bucket", rasterize });
+  return createHandler({
+    s3: fake.s3,
+    cloudfront: cloudfrontFake.cloudfront,
+    bucket: "bucket",
+    rasterize,
+    getDistributionId: async () => "DIST123",
+  });
 }
 
 function manifestOf(...items: ManifestEntry[]): Manifest {
@@ -182,6 +190,108 @@ test("an already-generated thumbnail is skipped without downloading/rasterizing 
   });
   assert.equal(rasterizeCalled, false);
   assert.equal(fake.manifestWrites(), 0);
+});
+
+test("force: true regenerates an already-generated thumbnail and invalidates its CloudFront path", async () => {
+  const fake = makeFakeS3(
+    manifestOf(makeEntry(ID_A, { thumbnailKey: `objects/${ID_A}-thumb.jpg` })),
+  );
+  const cf = makeFakeCloudFront();
+
+  const result = await makeHandler(
+    fake,
+    undefined,
+    cf,
+  )({
+    id: ID_A,
+    force: true,
+  });
+
+  assert.deepEqual(result, { id: ID_A, status: "generated" });
+  assert.deepEqual(fake.putThumbnails, [
+    { key: `objects/${ID_A}-thumb.jpg`, contentType: "image/jpeg" },
+  ]);
+  assert.equal(cf.invalidations.length, 1);
+  assert.equal(cf.invalidations[0].distributionId, "DIST123");
+  assert.deepEqual(cf.invalidations[0].paths, [`/objects/${ID_A}-thumb.jpg`]);
+  // The reference includes a timestamp, so only its prefix is deterministic.
+  assert.match(cf.invalidations[0].callerReference, new RegExp(`^${ID_A}-`));
+});
+
+test("force: true on an entry with no existing thumbnail generates normally without invalidating (nothing was ever cached at that URL)", async () => {
+  const fake = makeFakeS3(manifestOf(makeEntry(ID_A)));
+  const cf = makeFakeCloudFront();
+
+  const result = await makeHandler(
+    fake,
+    undefined,
+    cf,
+  )({
+    id: ID_A,
+    force: true,
+  });
+
+  assert.deepEqual(result, { id: ID_A, status: "generated" });
+  assert.deepEqual(cf.invalidations, []);
+});
+
+test("force is ignored unless it's exactly true", async () => {
+  const fake = makeFakeS3(
+    manifestOf(makeEntry(ID_A, { thumbnailKey: `objects/${ID_A}-thumb.jpg` })),
+  );
+  let rasterizeCalled = false;
+
+  const result = await makeHandler(fake, async () => {
+    rasterizeCalled = true;
+  })({ id: ID_A, force: "true" });
+
+  assert.deepEqual(result, {
+    id: ID_A,
+    status: "skipped",
+    reason: "thumbnail already exists",
+  });
+  assert.equal(rasterizeCalled, false);
+});
+
+test("force: true still refuses a pending entry or a key mismatch (defense against a wrong manual invoke)", async () => {
+  const pending = makeFakeS3(
+    manifestOf(makeEntry(ID_A, { status: "pending" })),
+  );
+  const pendingResult = await makeHandler(pending)({ id: ID_A, force: true });
+  assert.deepEqual(pendingResult, {
+    id: ID_A,
+    status: "skipped",
+    reason: "pdf is not confirmed yet",
+  });
+
+  const mismatched = makeFakeS3(
+    manifestOf(makeEntry(ID_A, { key: "objects/hand-edited.pdf" })),
+  );
+  const mismatchedResult = await makeHandler(mismatched)({
+    id: ID_A,
+    force: true,
+  });
+  assert.deepEqual(mismatchedResult, {
+    id: ID_A,
+    status: "skipped",
+    reason: "manifest entry's key does not match its id",
+  });
+});
+
+test("if the CloudFront invalidation fails, the handler throws (lands in the DLQ) even though the thumbnail was saved", async () => {
+  const fake = makeFakeS3(
+    manifestOf(makeEntry(ID_A, { thumbnailKey: `objects/${ID_A}-thumb.jpg` })),
+  );
+  const cf = makeFakeCloudFront({ fails: true });
+
+  await assert.rejects(
+    makeHandler(fake, undefined, cf)({ id: ID_A, force: true }),
+  );
+
+  // The overwrite itself already succeeded before the invalidation ran.
+  assert.deepEqual(fake.putThumbnails, [
+    { key: `objects/${ID_A}-thumb.jpg`, contentType: "image/jpeg" },
+  ]);
 });
 
 test("an unknown id is skipped, not thrown (no-op invocations must not trigger Lambda retries/DLQ)", async () => {

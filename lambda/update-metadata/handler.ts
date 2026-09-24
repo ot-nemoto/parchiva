@@ -1,3 +1,8 @@
+import {
+  InvocationType,
+  InvokeCommand,
+  type LambdaClient,
+} from "@aws-sdk/client-lambda";
 import type { S3Client } from "@aws-sdk/client-s3";
 import type {
   APIGatewayProxyEventV2,
@@ -19,13 +24,21 @@ import {
 
 export interface UpdateMetadataDependencies {
   s3: S3Client;
+  lambda: LambdaClient;
   bucket: string;
+  generateThumbnailFunctionName: string;
 }
 
 interface Updates {
   title?: string;
   tags?: string[];
   description?: string;
+}
+
+interface ParsedRequest {
+  updates: Updates;
+  /** See docs/thumbnail-regenerate-design.md decision 2. */
+  regenerateThumbnail: boolean;
 }
 
 interface UpdateResult {
@@ -40,7 +53,7 @@ interface UpdateResult {
  * must then be valid - null is not); omitted fields are left unchanged.
  * Any other keys in the body are ignored (nothing else is ever read from it).
  */
-function parseUpdates(body: Record<string, unknown>): Updates {
+function parseRequestBody(body: Record<string, unknown>): ParsedRequest {
   const updates: Updates = {};
   if (Object.hasOwn(body, "title")) {
     updates.title = parseTitle(body.title);
@@ -51,13 +64,20 @@ function parseUpdates(body: Record<string, unknown>): Updates {
   if (Object.hasOwn(body, "description")) {
     updates.description = parseDescription(body.description);
   }
-  if (Object.keys(updates).length === 0) {
+  let regenerateThumbnail = false;
+  if (Object.hasOwn(body, "regenerateThumbnail")) {
+    if (body.regenerateThumbnail !== true) {
+      throw new HttpError(400, "regenerateThumbnail must be true if specified");
+    }
+    regenerateThumbnail = true;
+  }
+  if (Object.keys(updates).length === 0 && !regenerateThumbnail) {
     throw new HttpError(
       400,
-      "at least one of title, tags, description is required",
+      "at least one of title, tags, description, regenerateThumbnail is required",
     );
   }
-  return updates;
+  return { updates, regenerateThumbnail };
 }
 
 /** manifest.json is hand-editable, so `attributes` isn't guaranteed to be an object. */
@@ -153,6 +173,11 @@ function resultOf(entry: ManifestEntry): UpdateResult {
  * (and reports) what was actually stored, even if another writer touched the
  * same entry, added entries, or deleted this one in the meantime.
  *
+ * A request can also include `regenerateThumbnail: true` (see docs/thumbnail-
+ * regenerate-design.md), independent of title/tags/description: once the
+ * update above succeeds, generate-thumbnail is invoked asynchronously with
+ * `force: true`. The response doesn't wait for (or reflect) that generation.
+ *
  * Takes its client as a parameter (rather than a module-level global) so the
  * handler is directly testable against a fake.
  */
@@ -169,12 +194,17 @@ export function createHandler(deps: UpdateMetadataDependencies) {
 }
 
 async function handleRequest(
-  { s3, bucket }: UpdateMetadataDependencies,
+  {
+    s3,
+    lambda,
+    bucket,
+    generateThumbnailFunctionName,
+  }: UpdateMetadataDependencies,
   event: APIGatewayProxyEventV2,
 ): Promise<APIGatewayProxyResultV2> {
   const body = parseJsonPost(event);
   const id = parseEntryId(body.id);
-  const updates = parseUpdates(body);
+  const { updates, regenerateThumbnail } = parseRequestBody(body);
 
   const outcome: { result?: UpdateResult } = {};
   await updateManifest(s3, bucket, (manifest) => {
@@ -199,5 +229,25 @@ async function handleRequest(
   if (!outcome.result) {
     throw new Error("updateManifest returned without running the mutation");
   }
+
+  // Fire-and-forget, same pattern as update-manifest's own invoke after
+  // confirmEntry (see docs/pdf-thumbnail-design.md decision 2): the metadata
+  // update above already succeeded, so a failure here shouldn't fail the
+  // request - it's logged and left for a retry via the button, or the DLQ if
+  // generate-thumbnail itself fails after accepting the invoke.
+  if (regenerateThumbnail) {
+    try {
+      await lambda.send(
+        new InvokeCommand({
+          FunctionName: generateThumbnailFunctionName,
+          InvocationType: InvocationType.Event,
+          Payload: JSON.stringify({ id, force: true }),
+        }),
+      );
+    } catch (error) {
+      console.error("failed to invoke generate-thumbnail", error);
+    }
+  }
+
   return jsonResponse(200, outcome.result);
 }
