@@ -22,10 +22,10 @@
     "constructs": "^10.8.1"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.5.13",
+    "@biomejs/biome": "2.5.14",
     "@types/aws-lambda": "^8.10.163",
-    "@types/node": "^26.5.1",
-    "aws-cdk": "^2.1141.0",
+    "@types/node": "^26.6.3",
+    "aws-cdk": "^2.1143.0",
     "esbuild": "^0.28.2",
     "ts-node": "^10.9.2",
     "typescript": "^6.0.3"
