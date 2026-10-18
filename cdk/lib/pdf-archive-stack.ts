@@ -566,6 +566,7 @@ export class PdfArchiveStack extends Stack {
         "/upload.html",
         "/upload.js",
         "/common.js",
+        "/icon.svg",
       ],
     });
   }

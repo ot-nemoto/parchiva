@@ -326,6 +326,7 @@ test("web/ deploys to WebBucket and invalidates only the deployed web paths (not
         "/upload.html",
         "/upload.js",
         "/common.js",
+        "/icon.svg",
       ],
     }),
   );
