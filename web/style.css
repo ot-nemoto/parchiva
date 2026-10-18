@@ -51,6 +51,15 @@ header {
 header h1 {
   margin: 0;
   font-size: 1.25rem;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+header h1 .app-icon {
+  width: 1.1em;
+  height: 1.1em;
+  flex: none;
 }
 
 header nav a {

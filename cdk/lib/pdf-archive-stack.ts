@@ -566,6 +566,9 @@ export class PdfArchiveStack extends Stack {
         "/upload.html",
         "/upload.js",
         "/common.js",
+        "/tag-input.js",
+        "/icon.svg",
+        "/apple-touch-icon.png",
       ],
     });
   }
