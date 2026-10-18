@@ -326,7 +326,9 @@ test("web/ deploys to WebBucket and invalidates only the deployed web paths (not
         "/upload.html",
         "/upload.js",
         "/common.js",
+        "/tag-input.js",
         "/icon.svg",
+        "/apple-touch-icon.png",
       ],
     }),
   );
