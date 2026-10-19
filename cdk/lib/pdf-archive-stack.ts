@@ -31,9 +31,7 @@ import {
 import { PolicyStatement } from "aws-cdk-lib/aws-iam";
 import {
   Architecture,
-  CfnPermission,
   FunctionUrlAuthType,
-  type IFunction,
   LayerVersion,
 } from "aws-cdk-lib/aws-lambda";
 import { SqsDestination } from "aws-cdk-lib/aws-lambda-destinations";
@@ -526,35 +524,16 @@ export class PdfArchiveStack extends Stack {
       },
     });
 
-    // FunctionUrlOrigin.withOriginAccessControl (used for the Lambda origins
-    // above) only grants CloudFront lambda:InvokeFunctionUrl. Since October
-    // 2025, Lambda Function URLs also require lambda:InvokeFunction on every
-    // call (see "Using the AWS_IAM auth type" at
-    // https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html) - without
-    // this second grant, CloudFront's otherwise-correctly-signed requests get
-    // rejected with a generic 403 Forbidden before the function's code ever
-    // runs. invokedViaFunctionUrl scopes this strictly to function-URL
-    // invocations, not Lambda's regular Invoke API.
-    const allowCloudFrontInvokeFunction = (id: string, fn: IFunction) =>
-      new CfnPermission(this, id, {
-        action: "lambda:InvokeFunction",
-        functionName: fn.functionArn,
-        principal: "cloudfront.amazonaws.com",
-        sourceArn: `arn:${Aws.PARTITION}:cloudfront::${Aws.ACCOUNT_ID}:distribution/${distribution.distributionId}`,
-        invokedViaFunctionUrl: true,
-      });
-    allowCloudFrontInvokeFunction(
-      "AllowCloudFrontInvokeFunction",
-      issueUploadUrlFn,
-    );
-    allowCloudFrontInvokeFunction(
-      "AllowCloudFrontInvokeDeletePdfFunction",
-      deletePdfFn,
-    );
-    allowCloudFrontInvokeFunction(
-      "AllowCloudFrontInvokeUpdateMetadataFunction",
-      updateMetadataFn,
-    );
+    // Since aws-cdk-lib 2.273.0, FunctionUrlOrigin.withOriginAccessControl
+    // (used for the Lambda origins above) grants CloudFront both
+    // lambda:InvokeFunctionUrl and lambda:InvokeFunction itself - the latter
+    // became necessary in October 2025 (see "Using the AWS_IAM auth type" at
+    // https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html), without
+    // which CloudFront's otherwise-correctly-signed requests get rejected
+    // with a generic 403 Forbidden before the function's code ever runs. A
+    // manual CfnPermission for lambda:InvokeFunction used to be needed here
+    // as a workaround for older CDK versions; keeping it now would just
+    // duplicate the grant CDK already makes.
 
     // delete-pdf and generate-thumbnail read this at runtime (see
     // DISTRIBUTION_ID_PARAMETER_NAME in config.ts for why it can't be passed
@@ -587,6 +566,9 @@ export class PdfArchiveStack extends Stack {
         "/upload.html",
         "/upload.js",
         "/common.js",
+        "/tag-input.js",
+        "/icon.svg",
+        "/apple-touch-icon.png",
       ],
     });
   }
