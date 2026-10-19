@@ -1,5 +1,5 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, sep } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative, sep } from "node:path";
 import {
   Aws,
   CfnOutput,
@@ -63,18 +63,21 @@ import {
 
 const INITIAL_MANIFEST = JSON.stringify({ version: 1, items: [] });
 
-const WEB_DIR = join(__dirname, "../../web");
+export const WEB_DIR = join(__dirname, "../../web");
 
 /**
  * CloudFront paths to invalidate on each web/ deploy: "/" (served as
  * index.html via defaultRootObject) plus every file BucketDeployment uploads.
  * Derived from the directory so a newly added asset can't be forgotten (see
  * issue #103: /tag-input.js was missing from the old hand-written list).
+ * Each segment is URL-encoded, as CloudFront requires for spaces and
+ * non-ASCII characters in invalidation paths.
  */
 export function webInvalidationPaths(webDir: string = WEB_DIR): string[] {
-  const files = readdirSync(webDir, { recursive: true, encoding: "utf8" })
-    .filter((relativePath) => statSync(join(webDir, relativePath)).isFile())
-    .map((relativePath) => `/${relativePath.split(sep).join("/")}`)
+  const files = readdirSync(webDir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => relative(webDir, join(entry.parentPath, entry.name)))
+    .map((path) => `/${path.split(sep).map(encodeURIComponent).join("/")}`)
     .sort();
   return ["/", ...files];
 }

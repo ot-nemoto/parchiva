@@ -7,7 +7,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
 import { test } from "node:test";
 import { App, Stack } from "aws-cdk-lib";
 import { Match, Template } from "aws-cdk-lib/assertions";
@@ -15,6 +15,7 @@ import { Certificate } from "aws-cdk-lib/aws-certificatemanager";
 import { OBJECTS_PREFIX } from "../lib/config";
 import {
   PdfArchiveStack,
+  WEB_DIR,
   webInvalidationPaths,
 } from "../lib/pdf-archive-stack";
 
@@ -336,14 +337,19 @@ test("web/ deploys to WebBucket and invalidates only the deployed web paths (not
   assert.ok(deployment, "expected a BucketDeployment into WebBucket");
   const paths: string[] = deployment.Properties.DistributionPaths;
 
-  // Every file under web/ (checked against the directory independently of
-  // webInvalidationPaths) plus "/", and nothing else.
-  const webDir = join(__dirname, "../../web");
+  // Every file under web/ (subdirectories included) plus "/", and nothing
+  // else. Compared decoded, since the stack URL-encodes each segment.
   const expected = [
     "/",
-    ...readdirSync(webDir).map((name) => `/${name}`),
+    ...readdirSync(WEB_DIR, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) =>
+        `/${relative(WEB_DIR, join(entry.parentPath, entry.name))}`
+          .split(sep)
+          .join("/"),
+      ),
   ].sort();
-  assert.deepEqual([...paths].sort(), expected);
+  assert.deepEqual(paths.map(decodeURIComponent).sort(), expected);
   assert.ok(paths.includes("/index.html"));
   for (const path of paths) {
     assert.ok(!path.includes("*"), `wildcard path: ${path}`);
@@ -351,16 +357,20 @@ test("web/ deploys to WebBucket and invalidates only the deployed web paths (not
   }
 });
 
-test("webInvalidationPaths lists nested files with / separators and skips directories", () => {
+test("webInvalidationPaths lists nested files with / separators, URL-encodes names and skips directories", () => {
   const dir = mkdtempSync(join(tmpdir(), "web-"));
   try {
     writeFileSync(join(dir, "index.html"), "");
     mkdirSync(join(dir, "img"));
     writeFileSync(join(dir, "img", "logo.png"), "");
+    writeFileSync(join(dir, "img", "my icon.png"), "");
+    writeFileSync(join(dir, "ロゴ.png"), "");
 
     assert.deepEqual(webInvalidationPaths(dir), [
       "/",
+      "/%E3%83%AD%E3%82%B4.png",
       "/img/logo.png",
+      "/img/my%20icon.png",
       "/index.html",
     ]);
   } finally {
