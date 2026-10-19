@@ -1,9 +1,22 @@
 import assert from "node:assert/strict";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { App, Stack } from "aws-cdk-lib";
 import { Match, Template } from "aws-cdk-lib/assertions";
 import { Certificate } from "aws-cdk-lib/aws-certificatemanager";
-import { PdfArchiveStack } from "../lib/pdf-archive-stack";
+import { OBJECTS_PREFIX } from "../lib/config";
+import {
+  PdfArchiveStack,
+  webInvalidationPaths,
+} from "../lib/pdf-archive-stack";
 
 // Synthesizing bundles every Lambda (esbuild), taking ~10s each time, and these
 // tests only ever read the resulting template, so it's built once and shared.
@@ -309,29 +322,50 @@ test("requests to the bare domain serve index.html instead of 403ing", () => {
 test("web/ deploys to WebBucket and invalidates only the deployed web paths (not objects/*)", () => {
   const template = synthTemplate();
 
-  template.hasResourceProperties(
-    "Custom::CDKBucketDeployment",
-    Match.objectLike({
+  const deployments = template.findResources("Custom::CDKBucketDeployment", {
+    Properties: Match.objectLike({
       DestinationBucketName: Match.objectLike({
         Ref: Match.stringLikeRegexp("WebBucket"),
       }),
       DistributionId: Match.objectLike({
         Ref: Match.stringLikeRegexp("Distribution"),
       }),
-      DistributionPaths: [
-        "/",
-        "/index.html",
-        "/app.js",
-        "/style.css",
-        "/upload.html",
-        "/upload.js",
-        "/common.js",
-        "/tag-input.js",
-        "/icon.svg",
-        "/apple-touch-icon.png",
-      ],
     }),
-  );
+  });
+  const [deployment] = Object.values(deployments);
+  assert.ok(deployment, "expected a BucketDeployment into WebBucket");
+  const paths: string[] = deployment.Properties.DistributionPaths;
+
+  // Every file under web/ (checked against the directory independently of
+  // webInvalidationPaths) plus "/", and nothing else.
+  const webDir = join(__dirname, "../../web");
+  const expected = [
+    "/",
+    ...readdirSync(webDir).map((name) => `/${name}`),
+  ].sort();
+  assert.deepEqual([...paths].sort(), expected);
+  assert.ok(paths.includes("/index.html"));
+  for (const path of paths) {
+    assert.ok(!path.includes("*"), `wildcard path: ${path}`);
+    assert.ok(!path.startsWith(`/${OBJECTS_PREFIX}`), `objects path: ${path}`);
+  }
+});
+
+test("webInvalidationPaths lists nested files with / separators and skips directories", () => {
+  const dir = mkdtempSync(join(tmpdir(), "web-"));
+  try {
+    writeFileSync(join(dir, "index.html"), "");
+    mkdirSync(join(dir, "img"));
+    writeFileSync(join(dir, "img", "logo.png"), "");
+
+    assert.deepEqual(webInvalidationPaths(dir), [
+      "/",
+      "/img/logo.png",
+      "/index.html",
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("the Basic Auth CloudFront Function embeds the given credentials, not the placeholder", () => {

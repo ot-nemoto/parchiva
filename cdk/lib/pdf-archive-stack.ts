@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, sep } from "node:path";
 import {
   Aws,
   CfnOutput,
@@ -62,6 +62,22 @@ import {
 } from "./config";
 
 const INITIAL_MANIFEST = JSON.stringify({ version: 1, items: [] });
+
+const WEB_DIR = join(__dirname, "../../web");
+
+/**
+ * CloudFront paths to invalidate on each web/ deploy: "/" (served as
+ * index.html via defaultRootObject) plus every file BucketDeployment uploads.
+ * Derived from the directory so a newly added asset can't be forgotten (see
+ * issue #103: /tag-input.js was missing from the old hand-written list).
+ */
+export function webInvalidationPaths(webDir: string = WEB_DIR): string[] {
+  const files = readdirSync(webDir, { recursive: true, encoding: "utf8" })
+    .filter((relativePath) => statSync(join(webDir, relativePath)).isFile())
+    .map((relativePath) => `/${relativePath.split(sep).join("/")}`)
+    .sort();
+  return ["/", ...files];
+}
 
 export interface PdfArchiveStackProps extends StackProps {
   /** Must be an ACM certificate in us-east-1 (CloudFront's hard requirement). */
@@ -551,25 +567,14 @@ export class PdfArchiveStack extends Stack {
     });
 
     new BucketDeployment(this, "WebDeployment", {
-      sources: [Source.asset(join(__dirname, "../../web"))],
+      sources: [Source.asset(WEB_DIR)],
       destinationBucket: webBucket,
       // The web cache policy's TTL is short (5min) but invalidating on every
       // deploy means an operator sees their own changes immediately. Scoped
       // to just the deployed web/ paths (not "/*") so this never touches
       // objects/*, which is deliberately cached for 365 days as immutable.
       distribution,
-      distributionPaths: [
-        "/",
-        "/index.html",
-        "/app.js",
-        "/style.css",
-        "/upload.html",
-        "/upload.js",
-        "/common.js",
-        "/tag-input.js",
-        "/icon.svg",
-        "/apple-touch-icon.png",
-      ],
+      distributionPaths: webInvalidationPaths(),
     });
   }
 
