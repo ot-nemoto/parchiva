@@ -3,7 +3,7 @@
 set -euo pipefail
 
 FUNCTION_NAME="pdf-archive-issue-upload-url"
-SITE_DOMAIN="pdf.nemoto.click"
+STACK_NAME="pdf-archive-stack"
 POLL_ATTEMPTS=30
 POLL_INTERVAL_SECONDS=1
 
@@ -169,7 +169,15 @@ fi
 
 # --- 結果表示 ---
 
-download_url="https://${SITE_DOMAIN}/${key}"
+# サイトのドメイン(CloudFrontのデフォルトドメイン)はスタック出力から取得する。
+# アップロード自体は成功しているので、取得できなくても失敗扱いにはしない。
+if site_domain=$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" \
+  --query "Stacks[0].Outputs[?OutputKey=='DistributionDomainName'].OutputValue" \
+  --output text 2>/dev/null) && [ -n "$site_domain" ] && [ "$site_domain" != "None" ]; then
+  download_url="https://${site_domain}/${key}"
+else
+  download_url="(ドメインを取得できませんでした) /${key}"
+fi
 
 echo "アップロード成功"
 echo "  id: $id"

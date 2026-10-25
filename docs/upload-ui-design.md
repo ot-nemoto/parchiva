@@ -78,6 +78,7 @@ Web UI用にCloudFront経由の呼び出しを可能にする必要があるが�
 
 - PDF本体のPUTは既存の設計通りCloudFrontを経由させず、S3へ直接行う。presigned URLの仕組み自体([lambda/issue-upload-url/index.ts](../lambda/issue-upload-url/index.ts)の`getSignedUrl`)は変更しない
 - 呼び出し元がCLI(`curl -T`)からブラウザ(`fetch`によるPUT)に変わるため、**Data BucketにS3ネイティブのCORS設定を新規に追加する**必要がある(`AllowedMethods: [PUT, OPTIONS]`, `AllowedOrigins: ["https://pdf.nemoto.click"]`, `AllowedHeaders: ["content-type"]`程度を想定)
+  - [#111](https://github.com/ot-nemoto/xxxapp/issues/111)で独自ドメインを廃止した。現在は`AllowedOrigins`にDistributionのデフォルトドメイン(`https://dXXXXXXXX.cloudfront.net`)を入れ、Distribution作成後に`AwsCustomResource`(`s3:PutBucketCors`)で設定している(詳細は[pdf-distribution-design.md](pdf-distribution-design.md)セクション6)
 - これは`objects/*`用に既に付与しているCloudFront Response Headers Policy(`objectsCorsPolicy`。ダウンロード用の`GET, HEAD`のみ許可)とは別物である点に注意。あちらはCloudFrontのレスポンスヘッダーポリシーで、PUTの行き先であるS3バケット自体にはCORS設定が無い(PUTはCloudFrontを経由しないため、S3バケット側のネイティブCORS設定でしか制御できない)
 
 ### 4. アップロード画面のURL構成

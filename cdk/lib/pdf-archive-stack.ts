@@ -9,7 +9,6 @@ import {
   Stack,
   type StackProps,
 } from "aws-cdk-lib";
-import type { ICertificate } from "aws-cdk-lib/aws-certificatemanager";
 import {
   AllowedMethods,
   type BehaviorOptions,
@@ -58,7 +57,6 @@ import {
   MANIFEST_KEY,
   NAMING_PREFIX,
   OBJECTS_PREFIX,
-  SUBDOMAIN,
 } from "./config";
 
 const INITIAL_MANIFEST = JSON.stringify({ version: 1, items: [] });
@@ -83,8 +81,6 @@ export function webInvalidationPaths(webDir: string = WEB_DIR): string[] {
 }
 
 export interface PdfArchiveStackProps extends StackProps {
-  /** Must be an ACM certificate in us-east-1 (CloudFront's hard requirement). */
-  certificate: ICertificate;
   /** Credentials for the site-wide Basic Auth CloudFront Function. */
   basicAuthUsername: string;
   basicAuthPassword: string;
@@ -101,19 +97,9 @@ export class PdfArchiveStack extends Stack {
       enforceSSL: true,
       // Holds original PDFs; never let a stack update/destroy delete real data.
       removalPolicy: RemovalPolicy.RETAIN,
-      // Lets the browser upload UI (web/upload.js) PUT directly to a presigned
-      // URL (see docs/upload-ui-design.md decision 3). This PUT bypasses
-      // CloudFront entirely (same as the CLI's `curl -T` today), so it can
-      // only be allowed via the bucket's own native CORS config - CloudFront's
-      // objectsCorsPolicy below is a separate, GET/HEAD-only response headers
-      // policy that doesn't apply to this direct-to-S3 path.
-      cors: [
-        {
-          allowedMethods: [HttpMethods.PUT],
-          allowedOrigins: [`https://${SUBDOMAIN}`],
-          allowedHeaders: ["content-type"],
-        },
-      ],
+      // No `cors` here: its allowed origin is the distribution's own domain,
+      // which can't be referenced from this bucket (the distribution uses it
+      // as an origin, so that would be circular). See DataBucketCors below.
     });
 
     const webBucket = new Bucket(this, "WebBucket", {
@@ -490,14 +476,12 @@ export class PdfArchiveStack extends Stack {
         // Forwards the JSON body's Content-Type etc. to the Lambda origin.
         // Excludes Host specifically because this is a custom origin - a
         // custom origin must keep receiving its own hostname, not the
-        // viewer's pdf.nemoto.click Host header.
+        // viewer's *.cloudfront.net Host header.
         originRequestPolicy: OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
       });
 
     const distribution = new Distribution(this, "Distribution", {
-      comment: `${NAMING_PREFIX} (${SUBDOMAIN})`,
-      domainNames: [SUBDOMAIN],
-      certificate: props.certificate,
+      comment: NAMING_PREFIX,
       // Without this, requests to the bare domain (empty S3 key) 403 instead
       // of serving the static site's listing page.
       defaultRootObject: "index.html",
@@ -554,6 +538,45 @@ export class PdfArchiveStack extends Stack {
     // as a workaround for older CDK versions; keeping it now would just
     // duplicate the grant CDK already makes.
 
+    // Lets the browser upload UI (web/upload.js) PUT directly to a presigned
+    // URL (see docs/upload-ui-design.md decision 3). This PUT bypasses
+    // CloudFront entirely (same as the CLI's `curl -T`), so it can only be
+    // allowed via the bucket's own native CORS config - CloudFront's
+    // objectsCorsPolicy above is a separate, GET/HEAD-only response headers
+    // policy that doesn't apply to this direct-to-S3 path.
+    //
+    // The site is served from the distribution's default *.cloudfront.net
+    // domain (issue #111), which only exists once the distribution does - so
+    // this is applied after it via PutBucketCors instead of the bucket's
+    // `cors` prop, which would make DataBucket and Distribution depend on
+    // each other.
+    const dataBucketCorsCall = {
+      service: "S3",
+      action: "putBucketCors",
+      parameters: {
+        Bucket: dataBucket.bucketName,
+        CORSConfiguration: {
+          CORSRules: [
+            {
+              AllowedMethods: [HttpMethods.PUT],
+              AllowedOrigins: [
+                `https://${distribution.distributionDomainName}`,
+              ],
+              AllowedHeaders: ["content-type"],
+            },
+          ],
+        },
+      },
+      physicalResourceId: PhysicalResourceId.of("data-bucket-cors"),
+    };
+    new AwsCustomResource(this, "DataBucketCors", {
+      onCreate: dataBucketCorsCall,
+      onUpdate: dataBucketCorsCall,
+      policy: AwsCustomResourcePolicy.fromSdkCalls({
+        resources: [dataBucket.bucketArn],
+      }),
+    });
+
     // delete-pdf and generate-thumbnail read this at runtime (see
     // DISTRIBUTION_ID_PARAMETER_NAME in config.ts for why it can't be passed
     // in directly).
@@ -566,7 +589,7 @@ export class PdfArchiveStack extends Stack {
 
     new CfnOutput(this, "DistributionDomainName", {
       value: distribution.distributionDomainName,
-      description: `Register this as a CNAME for ${SUBDOMAIN} in Cloudflare (see issue #2)`,
+      description: "The site's domain: open https://<this>/ in a browser",
     });
 
     new BucketDeployment(this, "WebDeployment", {
