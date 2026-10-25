@@ -26,11 +26,6 @@ flowchart LR
         Uploader["アップロード者<br/>(AWS CLI/SDK, IAM認証)"]
     end
 
-    subgraph DNS["DNS"]
-        CF_DNS["Cloudflare<br/>nemoto.click ゾーン<br/>(CNAME手動登録)"]
-        ACM["ACM証明書<br/>(us-east-1)"]
-    end
-
     subgraph Edge["配信"]
         CFront["CloudFront<br/>(OAC)"]
     end
@@ -50,10 +45,6 @@ flowchart LR
         DLQ["SQS DLQ"]
         Operator["運用者<br/>(手動実行, AWS CLI)"]
     end
-
-    CF_DNS -- "検証用CNAME(手動)" --> ACM
-    ACM --> CFront
-    CF_DNS -- "pdf→CNAME(手動)" --> CFront
 
     Browser -- "GET /, /manifest.json, /objects/*" --> CFront
     CFront --> WebBucket
@@ -83,7 +74,6 @@ flowchart LR
 | Lambda `update-manifest` | S3 ObjectCreatedイベント契機でpending→confirmed |
 | Lambda `cleanup-pending` | 運用者がAWS CLIで手動実行、期限切れpendingを削除/自己修復(定期実行は不要。取りこぼしが頻発するようなら将来EventBridge Scheduler化を検討) |
 | SQS Queue | `update-manifest` failure destination(DLQ) |
-| ACM Certificate | `pdf.nemoto.click` 用(us-east-1、DNS検証。Route53 Hosted Zoneは使わずCloudflareへの手動CNAME登録で検証) |
 
 ### CloudFrontキャッシュビヘイビア
 
@@ -188,22 +178,30 @@ Lambda同期呼び出しは6MB、API Gatewayは10MBのペイロード上限が�
 
 ## 6. ドメイン・DNS
 
-- CloudFrontに独自ドメイン `pdf.nemoto.click` を割り当てる
-- `nemoto.click` は現在Cloudflareが権威DNS(NS: `ophelia.ns.cloudflare.com`, `steven.ns.cloudflare.com`)
-- Route53ホストゾーンは作成せず、Cloudflareに直接CNAMEレコードを手動登録する方式を採用する(月額$0.50の固定費回避のため)
+- 独自ドメインは使わず、CloudFrontのデフォルトドメイン(`dXXXXXXXX.cloudfront.net`、現在は`dpjn2ygf164gq.cloudfront.net`)で配信する([#111](https://github.com/ot-nemoto/xxxapp/issues/111))
+  - 以前は独自ドメイン`pdf.nemoto.click`(Cloudflare DNSへの手動CNAME登録 + us-east-1のACM証明書)を使っていた。これを廃止したことで、DNS・証明書まわりの手動作業と、us-east-1の証明書スタックが不要になった
+- ドメインはCDKでハードコードせず、`distribution.distributionDomainName`からデプロイ時に解決する
+  - Data BucketのCORS(ブラウザからpresigned URLへのPUT用)で許可するオリジンも、これを使う
+  - Data BucketはDistributionのオリジンなので、バケットの`cors`プロパティからDistributionを参照すると循環参照になる。そのため、Distribution作成後に`AwsCustomResource`で`s3:PutBucketCors`を呼んで設定する
+- 現在のドメインは`pdf-archive-stack`の出力`DistributionDomainName`で確認できる。`scripts/upload.sh`も、ダウンロードURLの表示にこの値を使う
+- Distributionを作り直すとドメインが変わり、共有済みのURLは無効になる
 
-### 手順(CDKデプロイと並行する手動作業)
+### 独自ドメインからの移行手順(#111、1回限り)
 
-1. CDKでACM証明書(us-east-1、DNS検証、`CertificateValidation.fromDns()`、hostedZone指定なし)をリクエストする定義を含めて`cdk deploy`を実行
-2. 証明書の検証待ちでCloudFormationが一時停止するので、その間に`aws acm describe-certificate`等で払い出された検証用CNAMEレコード(Name/Value)を取得
-3. Cloudflareの`nemoto.click`ゾーンに検証用CNAMEレコードを登録し、証明書が`ISSUED`になるまで待機(反映後、デプロイが自動継続しCloudFront Distributionが作成される)
-4. 作成されたCloudFront Distributionドメイン(`dXXXXXXXX.cloudfront.net`)を、Cloudflareに`pdf`のCNAMEとして登録
-5. 反映確認(`dig CNAME pdf.nemoto.click`など)
+証明書スタックはCDKアプリから外したので、`cdk destroy`では消せない。次の順番で手動で片付ける。
 
-### コスト面の補足
+1. #111のPRをマージし、CIによる`pdf-archive-stack`のデプロイ完了を確認する(Distributionから証明書が外れる)
+2. `npx cdk deploy pdf-archive-cicd-stack`を手動で実行する(デプロイロールからus-east-1のAssumeRoleが外れる)
+   - **必ず手順1の後に行う。** 先に行うと、develop上の旧コードのCIデプロイがus-east-1にアクセスできず失敗する
+3. 証明書スタックの削除保護を外して削除する
 
-- Route53ホストゾーンを作らないことで月額$0.50の固定費を回避する
-- 一方でACM検証・CloudFrontエイリアスの登録はCDKだけでは完結せず、Cloudflareへの手動CNAME登録が発生する(初回のみ。証明書は検証用CNAMEが残っていれば自動更新され、CloudFront Distributionを作り直さない限り再登録は不要)
+   ```sh
+   aws cloudformation update-termination-protection --no-enable-termination-protection \
+     --stack-name pdf-archive-certificate-stack --region us-east-1
+   aws cloudformation delete-stack --stack-name pdf-archive-certificate-stack --region us-east-1
+   ```
+
+4. Cloudflareの`nemoto.click`ゾーンから、`pdf`のCNAMEとACM検証用のCNAMEを削除する(`pdf`のCNAMEは、使われていないCloudFrontドメインを指したまま残るので早めに消す)
 
 ## 7. ディレクトリ構成
 
@@ -220,24 +218,23 @@ repo/
 
 - CDK/Lambdaの実装言語: TypeScript(Node.jsランタイム)
 - Web: Next.js等は使わず、素のHTML + Vanilla JSで実装(manifest.jsonをfetchして一覧レンダリング、CloudFrontドメイン経由のURLでダウンロードリンクを出す)
-- リージョン: 特に指定がなければ `ap-northeast-1`(CloudFront用ACM証明書のみus-east-1)
+- リージョン: `ap-northeast-1`
 
 ## 8. 確定事項
 
 | 項目 | 確定値 |
 |---|---|
-| サブドメイン名 | `pdf.nemoto.click` |
+| ドメイン | CloudFrontのデフォルトドメイン(独自ドメインは使わない。セクション6参照) |
 | リソース命名プレフィックス | `pdf-archive`(例: `pdf-archive-data-{account}-{region}`, `pdf-archive-issue-upload-url` のようにバケット名・Lambda関数名などの先頭に付与) |
 | 属性(attributes)スキーマ | `category` / `tags` / `description` / `publishedDate`(全て任意項目、`title`のみ必須) |
 
 ## 9. 実装着手時の作業順序
 
-1. CDKスタック実装(S3/CloudFront/Lambda/SQS/ACM)
-2. `cdk deploy`実行 → ACM証明書検証待ちのタイミングでCloudflareに検証用CNAMEを手動登録 → 証明書発行後デプロイ継続
-3. CloudFront DistributionドメインへのCNAMEをCloudflareに手動登録 → 反映確認
-4. Lambda実装(issue-upload-url / update-manifest / cleanup-pending)
-5. Web静的ファイル実装
-6. デプロイ・動作確認
+1. CDKスタック実装(S3/CloudFront/Lambda/SQS)
+2. `cdk deploy`実行
+3. Lambda実装(issue-upload-url / update-manifest / cleanup-pending)
+4. Web静的ファイル実装
+5. デプロイ・動作確認
 
 ## 10. `objects/*`のCORS対応(Basic認証を外す)
 

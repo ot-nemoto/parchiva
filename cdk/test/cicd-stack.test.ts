@@ -79,7 +79,7 @@ test("the deploy role's trust policy is scoped to this repo's develop branch onl
   );
 });
 
-test("the deploy role may only assume CDK bootstrap deploy/file-publishing/lookup roles, in both regions, and nothing else", () => {
+test("the deploy role may only assume CDK bootstrap deploy/file-publishing/lookup roles, in the primary region, and nothing else", () => {
   const template = synthTemplate();
 
   const policies = template.findResources("AWS::IAM::Policy", {
@@ -102,12 +102,9 @@ test("the deploy role may only assume CDK bootstrap deploy/file-publishing/looku
   ) as string[];
 
   const expectedRoles = ["deploy-role", "file-publishing-role", "lookup-role"];
-  const expectedRegions = ["ap-northeast-1", "us-east-1"];
-  const expected = expectedRegions.flatMap((region) =>
-    expectedRoles.map(
-      (role) =>
-        `arn:aws:iam::123456789012:role/cdk-hnb659fds-${role}-123456789012-${region}`,
-    ),
+  const expected = expectedRoles.map(
+    (role) =>
+      `arn:aws:iam::123456789012:role/cdk-hnb659fds-${role}-123456789012-ap-northeast-1`,
   );
 
   assert.deepEqual(new Set(resources), new Set(expected));

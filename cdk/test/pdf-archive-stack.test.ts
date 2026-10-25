@@ -9,9 +9,8 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { test } from "node:test";
-import { App, Stack } from "aws-cdk-lib";
+import { App } from "aws-cdk-lib";
 import { Match, Template } from "aws-cdk-lib/assertions";
-import { Certificate } from "aws-cdk-lib/aws-certificatemanager";
 import { OBJECTS_PREFIX } from "../lib/config";
 import {
   PdfArchiveStack,
@@ -29,18 +28,8 @@ function synthTemplate(): Template {
 
 function buildTemplate(): Template {
   const app = new App();
-  const certStack = new Stack(app, "CertStack", {
-    env: { account: "123456789012", region: "us-east-1" },
-  });
-  const certificate = Certificate.fromCertificateArn(
-    certStack,
-    "Certificate",
-    "arn:aws:acm:us-east-1:123456789012:certificate/test-certificate-id",
-  );
-
   const stack = new PdfArchiveStack(app, "TestStack", {
     env: { account: "123456789012", region: "ap-northeast-1" },
-    certificate,
     basicAuthUsername: "test-user",
     basicAuthPassword: "test-password",
   });
@@ -89,14 +78,11 @@ test("only DataBucket is retained - WebBucket is safe to auto-delete", () => {
 test("manifest.json seed only runs on create, guarded by IfNoneMatch", () => {
   const template = synthTemplate();
 
-  const customResources = template.findResources("Custom::AWS");
-  const resources = Object.values(customResources);
-  assert.equal(
-    resources.length,
-    1,
-    "expected exactly one AwsCustomResource (the manifest seed)",
-  );
-  const [seedResource] = resources;
+  const [, seedResource] =
+    Object.entries(template.findResources("Custom::AWS")).find(([id]) =>
+      id.startsWith("SeedManifest"),
+    ) ?? [];
+  assert.ok(seedResource, "expected a SeedManifest custom resource");
 
   assert.equal(
     seedResource.Properties.Update,
@@ -221,25 +207,16 @@ test("cleanup-pending has no trigger (no Function URL, EventInvokeConfig, or S3 
   );
 });
 
-test("CloudFront serves the custom domain over the given (us-east-1) certificate", () => {
+test("CloudFront serves only its default *.cloudfront.net domain (no custom domain or certificate)", () => {
   const template = synthTemplate();
 
-  // The real app threads a real cross-stack (us-east-1) Certificate construct
-  // through props.certificate (see cdk/bin/pdf-archive.ts); this fixture uses
-  // an imported ARN instead, which is enough to confirm the Distribution is
-  // wired to whatever certificate it's given.
-  template.hasResourceProperties(
-    "AWS::CloudFront::Distribution",
-    Match.objectLike({
-      DistributionConfig: Match.objectLike({
-        Aliases: ["pdf.nemoto.click"],
-        ViewerCertificate: Match.objectLike({
-          AcmCertificateArn:
-            "arn:aws:acm:us-east-1:123456789012:certificate/test-certificate-id",
-        }),
-      }),
-    }),
+  const distributions = Object.values(
+    template.findResources("AWS::CloudFront::Distribution"),
   );
+  assert.equal(distributions.length, 1);
+  const config = distributions[0].Properties.DistributionConfig;
+  assert.equal(config.Aliases, undefined);
+  assert.equal(config.ViewerCertificate, undefined);
 });
 
 test("objects/* and manifest.json get distinct cache policies from the default (web) behavior", () => {
@@ -731,18 +708,81 @@ test("delete-pdf never references the distribution (that would make the stack ci
   );
 });
 
-test("Data Bucket allows browser PUT to a presigned URL only from the site's own origin", () => {
+test("Data Bucket allows browser PUT to a presigned URL only from the distribution's own domain", () => {
   const template = synthTemplate();
 
+  // The bucket itself carries no CORS: it's applied by the DataBucketCors
+  // custom resource once the distribution (and so its domain) exists.
   const buckets = template.findResources("AWS::S3::Bucket");
-  const [, dataBucket] =
+  const [dataBucketId, dataBucket] =
     Object.entries(buckets).find(([id]) => id.startsWith("DataBucket")) ?? [];
   assert.ok(dataBucket, "expected a DataBucket resource");
+  assert.equal(dataBucket.Properties.CorsConfiguration, undefined);
 
-  const rules = dataBucket.Properties.CorsConfiguration.CorsRules;
-  assert.equal(rules.length, 1);
-  assert.deepEqual(rules[0].AllowedMethods, ["PUT"]);
-  assert.deepEqual(rules[0].AllowedOrigins, ["https://pdf.nemoto.click"]);
+  const [distributionId] = Object.keys(
+    template.findResources("AWS::CloudFront::Distribution"),
+  );
+  const [, cors] =
+    Object.entries(template.findResources("Custom::AWS")).find(([id]) =>
+      id.startsWith("DataBucketCors"),
+    ) ?? [];
+  assert.ok(cors, "expected a DataBucketCors custom resource");
+
+  // Create is a JSON string built with Fn::Join; render the tokens it joins
+  // into a readable placeholder so the parsed call can be compared directly.
+  const render = (call: { "Fn::Join": [string, unknown[]] }) =>
+    JSON.parse(
+      call["Fn::Join"][1]
+        .map((part) =>
+          typeof part === "string"
+            ? part
+            : JSON.stringify(part) === JSON.stringify({ Ref: dataBucketId })
+              ? "<DataBucket>"
+              : JSON.stringify(part) ===
+                  JSON.stringify({
+                    "Fn::GetAtt": [distributionId, "DomainName"],
+                  })
+                ? "<DistributionDomainName>"
+                : assert.fail(`unexpected token ${JSON.stringify(part)}`),
+        )
+        .join(""),
+    );
+  const create = render(cors.Properties.Create);
+  assert.equal(create.action, "putBucketCors");
+  assert.deepEqual(create.parameters, {
+    Bucket: "<DataBucket>",
+    CORSConfiguration: {
+      CORSRules: [
+        {
+          AllowedMethods: ["PUT"],
+          AllowedOrigins: ["https://<DistributionDomainName>"],
+          AllowedHeaders: ["content-type"],
+        },
+      ],
+    },
+  });
+  // Must also run on update, or a changed rule would never reach the bucket
+  // after the first deploy.
+  assert.deepEqual(render(cors.Properties.Update), create);
+
+  // Its role may only set CORS, and only on DataBucket.
+  const [, corsPolicy] =
+    Object.entries(template.findResources("AWS::IAM::Policy")).find(([id]) =>
+      id.startsWith("DataBucketCorsCustomResourcePolicy"),
+    ) ?? [];
+  assert.ok(corsPolicy, "expected a DataBucketCors IAM policy");
+  assert.deepEqual(
+    policyStatements(corsPolicy).map(({ Action, Resource }) => ({
+      Action,
+      Resource,
+    })),
+    [
+      {
+        Action: "s3:PutBucketCors",
+        Resource: { "Fn::GetAtt": [dataBucketId, "Arn"] },
+      },
+    ],
+  );
 });
 
 test("objects/* returns a permissive CORS response header policy allowing cross-origin fetch()", () => {
