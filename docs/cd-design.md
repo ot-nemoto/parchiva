@@ -21,7 +21,7 @@
 ### 事前調査結果(実AWS環境で確認済み)
 
 - GitHub用のOIDCプロバイダ(`token.actions.githubusercontent.com`)は現時点でこのAWSアカウントに未登録
-- CDK bootstrap(`CDKToolkit`)は`ap-northeast-1`/`us-east-1`両方で完了済み(qualifier: `hnb659fds`)。以下のロールが既に存在する:
+- CDK bootstrap(`CDKToolkit`)は`ap-northeast-1`/`us-east-1`両方で完了済み(qualifier: `hnb659fds`。`us-east-1`は証明書スタック用だったが、[#111](https://github.com/ot-nemoto/xxxapp/issues/111)で証明書スタックを廃止したため今は使っていない)。以下のロールが既に存在する:
   - `cdk-hnb659fds-deploy-role-{account}-{region}`
   - `cdk-hnb659fds-file-publishing-role-{account}-{region}`
   - `cdk-hnb659fds-lookup-role-{account}-{region}`
@@ -172,7 +172,7 @@ jobs:
 
 このIssueは設計のみのスコープだが、実装Issueで以下も合わせて更新する必要がある(自動デプロイ導入後もこれらが「手動でexportしてデプロイする」という古い手順のままだと、どちらが正になるドキュメントに混乱を招くため、実装Issueの作業内容にも引き継ぐ):
 
-- [README.md](../README.md)「デプロイする」: 現在は運用者が手動exportして`cdk deploy`する手順のみが書かれている。`pdf-archive-stack`の通常の更新は`develop`へのマージで自動デプロイされる旨に更新し、手動`cdk deploy`は「初回の`pdf-archive-cicd-stack`作成」「`pdf-archive-certificate-stack`/`pdf-archive-cicd-stack`自体の変更時」「`workflow_dispatch`が使えない場合の緊急時」に限定する説明に改める
+- [README.md](../README.md)「デプロイする」: 現在は運用者が手動exportして`cdk deploy`する手順のみが書かれている。`pdf-archive-stack`の通常の更新は`develop`へのマージで自動デプロイされる旨に更新し、手動`cdk deploy`は「初回の`pdf-archive-cicd-stack`作成」「`pdf-archive-certificate-stack`(#111で廃止)/`pdf-archive-cicd-stack`自体の変更時」「`workflow_dispatch`が使えない場合の緊急時」に限定する説明に改める
 - [README.md](../README.md)「サイトへのアクセス」: 「認証情報はデプロイ時に指定した...(「デプロイする」参照)」の一文が、Secrets移行後も引き続き正しい説明になるよう見直す(参照先の「デプロイする」自体が変わるため)
 - [cdk/bin/pdf-archive.ts](../cdk/bin/pdf-archive.ts)のコメント`// Never committed: set these in the shell before \`cdk deploy\` (see README).`: GitHub Actions経由のデプロイでは人間がシェルでexportするのではなくSecretsから注入される点が伝わるよう更新する
 

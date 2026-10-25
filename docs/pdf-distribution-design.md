@@ -186,6 +186,23 @@ Lambda同期呼び出しは6MB、API Gatewayは10MBのペイロード上限が�
 - 現在のドメインは`pdf-archive-stack`の出力`DistributionDomainName`で確認できる。`scripts/upload.sh`も、ダウンロードURLの表示にこの値を使う
 - Distributionを作り直すとドメインが変わり、共有済みのURLは無効になる
 
+### 独自ドメインからの移行手順(#111、1回限り)
+
+証明書スタックはCDKアプリから外したので、`cdk destroy`では消せない。次の順番で手動で片付ける。
+
+1. #111のPRをマージし、CIによる`pdf-archive-stack`のデプロイ完了を確認する(Distributionから証明書が外れる)
+2. `npx cdk deploy pdf-archive-cicd-stack`を手動で実行する(デプロイロールからus-east-1のAssumeRoleが外れる)
+   - **必ず手順1の後に行う。** 先に行うと、develop上の旧コードのCIデプロイがus-east-1にアクセスできず失敗する
+3. 証明書スタックの削除保護を外して削除する
+
+   ```sh
+   aws cloudformation update-termination-protection --no-enable-termination-protection \
+     --stack-name pdf-archive-certificate-stack --region us-east-1
+   aws cloudformation delete-stack --stack-name pdf-archive-certificate-stack --region us-east-1
+   ```
+
+4. Cloudflareの`nemoto.click`ゾーンから、`pdf`のCNAMEとACM検証用のCNAMEを削除する(`pdf`のCNAMEは、使われていないCloudFrontドメインを指したまま残るので早めに消す)
+
 ## 7. ディレクトリ構成
 
 ```

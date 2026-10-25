@@ -2,11 +2,11 @@
 
 約500MBまでのPDFをS3 + CloudFrontで配信する個人用アーカイブシステム。設計の詳細は[docs/pdf-distribution-design.md](docs/pdf-distribution-design.md)を参照。
 
-サイトのURLは[https://dpjn2ygf164gq.cloudfront.net/](https://dpjn2ygf164gq.cloudfront.net/)(独自ドメインは使わず、CloudFrontのデフォルトドメインで配信している)。Distributionを作り直すとこのドメインは変わる。その場合の最新の値は次のコマンドで確認できる。
+サイトのURLは[https://dpjn2ygf164gq.cloudfront.net/](https://dpjn2ygf164gq.cloudfront.net/)(独自ドメインは使わず、CloudFrontのデフォルトドメインで配信している)。Distributionを作り直すとこのドメインは変わる。このドキュメントではこのURLを「サイト」と呼ぶ。シェルで使う場合は、次のコマンドで最新の値を`SITE_DOMAIN`に入れる。
 
 ```sh
-aws cloudformation describe-stacks --stack-name pdf-archive-stack \
-  --query "Stacks[0].Outputs[?OutputKey=='DistributionDomainName'].OutputValue" --output text
+SITE_DOMAIN=$(aws cloudformation describe-stacks --stack-name pdf-archive-stack \
+  --query "Stacks[0].Outputs[?OutputKey=='DistributionDomainName'].OutputValue" --output text)
 ```
 
 このドキュメントは、運用者(自分)がPDFをアップロードするための実行手順。
@@ -55,7 +55,7 @@ gh workflow run ci.yml --ref develop
 
 ### Web UIから
 
-[https://dpjn2ygf164gq.cloudfront.net/upload.html](https://dpjn2ygf164gq.cloudfront.net/upload.html)からアップロードできる(サイト全体と同じBasic認証で保護されている)。ファイル・タイトルを入力して「アップロード」を押すだけで、presigned URL発行→アップロード→反映確認までブラウザ側で行う。
+サイトの`/upload.html`からアップロードできる(サイト全体と同じBasic認証で保護されている)。ファイル・タイトルを入力して「アップロード」を押すだけで、presigned URL発行→アップロード→反映確認までブラウザ側で行う。
 
 カテゴリ・公開日は現時点でWeb UIには無い(タグ・説明のみ)。設定したい場合は後述のCLIか、「登録済みのタイトル・属性を修正したい」の手動編集を使う。設計の詳細は[docs/upload-ui-design.md](docs/upload-ui-design.md)を参照。
 
@@ -129,14 +129,14 @@ curl -sS -T ./document.pdf -H "Content-Type: application/pdf" "$UPLOAD_URL"
 > `$BASIC_AUTH_USER`/`$BASIC_AUTH_PASSWORD`はこのシェルで自分でexportする必要がある環境変数(GitHub Actionsの自動デプロイ導入後は、通常のデプロイ作業で毎回exportするわけではなくなったため、忘れていても不自然ではない)。値を忘れた場合は下記「Basic認証の資格情報を確認する」を参照。
 
 ```sh
-curl -s -u "$BASIC_AUTH_USER:$BASIC_AUTH_PASSWORD" https://dpjn2ygf164gq.cloudfront.net/manifest.json | jq '.items[] | select(.id == "'"$(cat /tmp/upload-response.json | jq -r '.body | fromjson | .id')"'")'
+curl -s -u "$BASIC_AUTH_USER:$BASIC_AUTH_PASSWORD" "https://$SITE_DOMAIN/manifest.json" | jq '.items[] | select(.id == "'"$(cat /tmp/upload-response.json | jq -r '.body | fromjson | .id')"'")'
 ```
 
-`"status": "confirmed"`になっていればアップロード完了。`https://dpjn2ygf164gq.cloudfront.net/`の一覧にも表示される(ブラウザでは初回アクセス時にユーザー名/パスワードの入力を求められる)。
+`"status": "confirmed"`になっていればアップロード完了。サイトの一覧(`/`)にも表示される(ブラウザでは初回アクセス時にユーザー名/パスワードの入力を求められる)。
 
 ## タイトル・タグ・説明を編集する
 
-[https://dpjn2ygf164gq.cloudfront.net/](https://dpjn2ygf164gq.cloudfront.net/)の一覧で、各PDFの「編集」を押すと、その場でタイトル・タグ・説明を直せる。「保存」で反映され、「キャンセル」で元に戻る。
+サイトの一覧(`/`)で、各PDFの「編集」を押すと、その場でタイトル・タグ・説明を直せる。「保存」で反映され、「キャンセル」で元に戻る。
 
 - 変更した項目だけが更新される。空にしたタグ・説明は項目ごと消える(タイトルは空にできない)
 - カテゴリ・公開日など、画面に無い属性は、編集しても消えずそのまま残る(画面からは変更できない。修正したい場合は下記「登録済みのタイトル・属性(タグ等)を修正したい」の手動編集を使う)
@@ -147,7 +147,7 @@ curl -s -u "$BASIC_AUTH_USER:$BASIC_AUTH_PASSWORD" https://dpjn2ygf164gq.cloudfr
 
 ## PDFを削除する
 
-[https://dpjn2ygf164gq.cloudfront.net/](https://dpjn2ygf164gq.cloudfront.net/)の一覧で、各PDFの右端にある「削除」を押す(確認ダイアログが出る)。次の3つを順に行う:
+サイトの一覧(`/`)で、各PDFの右端にある「削除」を押す(確認ダイアログが出る)。次の3つを順に行う:
 
 1. S3のPDF(`objects/{id}.pdf`)を削除する
 2. CloudFrontのキャッシュ(`objects/*`は365日キャッシュ)を無効化する。通常は数分以内に配信が止まる

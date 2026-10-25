@@ -60,7 +60,7 @@ flowchart LR
 
 - **案A(採用)**: CloudFrontに`/api/upload-url`ビヘイビアを追加し、既存のBasic Auth Function([pdf-archive-stack.ts](../cdk/lib/pdf-archive-stack.ts)の`withBasicAuth`)を付与、オリジンをissue-upload-urlのFunction URLにする
 - 案B: Function URLを直接公開(`pdf-archive-issue-upload-url....lambda-url.ap-northeast-1.on.aws`)し、Lambda内で独自にBasic認証・CORSを実装する
-- **採用理由**: 案Aはブラウザから見て同一オリジン(`pdf.nemoto.click`)へのリクエストになるため、認証機構が既存のCloudFront Function 1箇所に一元化でき、CORS設定も一切不要になる。案Bは別オリジンになるため、Basic認証・CORS双方をLambda内に自前実装する必要があり、認証ロジックが2箇所(CloudFront Function・Lambda)に分散して二重管理になる
+- **採用理由**: 案Aはブラウザから見て同一オリジン(当時は`pdf.nemoto.click`。現在はCloudFrontのデフォルトドメイン)へのリクエストになるため、認証機構が既存のCloudFront Function 1箇所に一元化でき、CORS設定も一切不要になる。案Bは別オリジンになるため、Basic認証・CORS双方をLambda内に自前実装する必要があり、認証ロジックが2箇所(CloudFront Function・Lambda)に分散して二重管理になる
 - **実装時の要確認事項**: 既存の`/`・`manifest.json`ビヘイビア([pdf-archive-stack.ts](../cdk/lib/pdf-archive-stack.ts))は`allowedMethods`未指定(デフォルトのGET/HEADのみ)なので、`/api/upload-url`ビヘイビアだけは明示的に`AllowedMethods.ALLOW_ALL`等でPOSTを許可する必要がある。指定を忘れると①のPOSTがissue-upload-urlに届く前にCloudFrontに拒否される
 
 ### 2. issue-upload-urlのFunction URLをCloudFront経由に限定する方法
@@ -83,7 +83,7 @@ Web UI用にCloudFront経由の呼び出しを可能にする必要があるが�
 
 ### 4. アップロード画面のURL構成
 
-- **案A(採用)**: `index.html`(一覧)には含めず、別ページ`web/upload.html`(+`web/upload.js`)を新設する。URLは`https://pdf.nemoto.click/upload.html`。`index.html`のヘッダーから当該ページへのリンクを1本張る
+- **案A(採用)**: `index.html`(一覧)には含めず、別ページ`web/upload.html`(+`web/upload.js`)を新設する。URLは`https://pdf.nemoto.click/upload.html`(当時。[#111](https://github.com/ot-nemoto/xxxapp/issues/111)以降はCloudFrontのデフォルトドメインの`/upload.html`)。`index.html`のヘッダーから当該ページへのリンクを1本張る
 - 案B: `index.html`に一覧とアップロードフォームを両方埋め込む(単一ページ化)
 - **採用理由**: 案Aは既存の「1ファイル1責務」の構成(`index.html`+`app.js` = 一覧表示専用)を崩さない。一覧を見るだけの訪問でアップロード用JSまで読み込む必要も無くなる。CloudFront側の変更は不要(`upload.html`は他の静的ファイルと同じくデフォルトビヘイビア=既存のBasic Authにそのまま乗る。新規ビヘイビアが要るのは`/api/upload-url`のみ)
 - **実装時の要確認事項**: `BucketDeployment`の`distributionPaths`([pdf-archive-stack.ts](../cdk/lib/pdf-archive-stack.ts))に`/upload.html`・`/upload.js`を追加し、デプロイの度にキャッシュ無効化されるようにする

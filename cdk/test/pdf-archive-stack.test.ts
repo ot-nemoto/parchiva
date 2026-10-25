@@ -210,10 +210,11 @@ test("cleanup-pending has no trigger (no Function URL, EventInvokeConfig, or S3 
 test("CloudFront serves only its default *.cloudfront.net domain (no custom domain or certificate)", () => {
   const template = synthTemplate();
 
-  const [distribution] = Object.values(
+  const distributions = Object.values(
     template.findResources("AWS::CloudFront::Distribution"),
   );
-  const config = distribution.Properties.DistributionConfig;
+  assert.equal(distributions.length, 1);
+  const config = distributions[0].Properties.DistributionConfig;
   assert.equal(config.Aliases, undefined);
   assert.equal(config.ViewerCertificate, undefined);
 });
@@ -763,6 +764,25 @@ test("Data Bucket allows browser PUT to a presigned URL only from the distributi
   // Must also run on update, or a changed rule would never reach the bucket
   // after the first deploy.
   assert.deepEqual(render(cors.Properties.Update), create);
+
+  // Its role may only set CORS, and only on DataBucket.
+  const [, corsPolicy] =
+    Object.entries(template.findResources("AWS::IAM::Policy")).find(([id]) =>
+      id.startsWith("DataBucketCorsCustomResourcePolicy"),
+    ) ?? [];
+  assert.ok(corsPolicy, "expected a DataBucketCors IAM policy");
+  assert.deepEqual(
+    policyStatements(corsPolicy).map(({ Action, Resource }) => ({
+      Action,
+      Resource,
+    })),
+    [
+      {
+        Action: "s3:PutBucketCors",
+        Resource: { "Fn::GetAtt": [dataBucketId, "Arn"] },
+      },
+    ],
+  );
 });
 
 test("objects/* returns a permissive CORS response header policy allowing cross-origin fetch()", () => {
