@@ -7,7 +7,7 @@ import {
   Role,
 } from "aws-cdk-lib/aws-iam";
 import type { Construct } from "constructs";
-import { CERTIFICATE_REGION, NAMING_PREFIX, PRIMARY_REGION } from "./config";
+import { NAMING_PREFIX, PRIMARY_REGION } from "./config";
 
 // See docs/cd-design.md for the design behind this stack.
 //
@@ -67,18 +67,16 @@ export class CicdStack extends Stack {
       maxSessionDuration: Duration.hours(2),
     });
 
-    for (const region of [PRIMARY_REGION, CERTIFICATE_REGION]) {
-      deployRole.addToPolicy(
-        new PolicyStatement({
-          effect: Effect.ALLOW,
-          actions: ["sts:AssumeRole"],
-          resources: ASSUMABLE_BOOTSTRAP_ROLES.map(
-            (role) =>
-              `arn:aws:iam::${this.account}:role/cdk-hnb659fds-${role}-${this.account}-${region}`,
-          ),
-        }),
-      );
-    }
+    deployRole.addToPolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["sts:AssumeRole"],
+        resources: ASSUMABLE_BOOTSTRAP_ROLES.map(
+          (role) =>
+            `arn:aws:iam::${this.account}:role/cdk-hnb659fds-${role}-${this.account}-${PRIMARY_REGION}`,
+        ),
+      }),
+    );
 
     new CfnOutput(this, "DeployRoleArn", {
       value: deployRole.roleArn,
