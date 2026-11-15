@@ -4,13 +4,15 @@
   "private": true,
   "scripts": {
     "build": "tsc",
+    "build:viewer": "npm --prefix viewer run build",
     "cdk": "cdk",
     "lint": "biome lint .",
     "format": "biome format --write .",
     "format:check": "biome format .",
     "check": "biome check .",
     "check:write": "biome check --write .",
-    "test": "node -r ts-node/register --test cdk/test/**/*.test.ts lambda/**/*.test.ts"
+    "test": "node -r ts-node/register --test cdk/test/**/*.test.ts lambda/**/*.test.ts",
+    "test:viewer": "npm --prefix viewer test"
   },
   "dependencies": {
     "@aws-sdk/client-cloudfront": "^3.1163.0",

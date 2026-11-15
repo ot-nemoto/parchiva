@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import {
   Aws,
@@ -20,7 +20,6 @@ import {
   FunctionRuntime,
   type IOrigin,
   OriginRequestPolicy,
-  ResponseHeadersPolicy,
   ViewerProtocolPolicy,
 } from "aws-cdk-lib/aws-cloudfront";
 import {
@@ -78,6 +77,22 @@ export function webInvalidationPaths(webDir: string = WEB_DIR): string[] {
     .map((path) => `/${path.split(sep).map(encodeURIComponent).join("/")}`)
     .sort();
   return ["/", ...files];
+}
+
+/**
+ * Throws unless the PDF viewer has been built into web/viewer/ (`npm run
+ * build:viewer`). That directory is gitignored build output, so a fresh
+ * checkout doesn't have it - and deploying without it would silently ship a
+ * listing whose "別画面で開く" links all 404, with BucketDeployment's prune
+ * also deleting any previously deployed viewer.
+ */
+export function assertViewerBuilt(webDir: string = WEB_DIR): void {
+  const viewerIndex = join(webDir, "viewer", "index.html");
+  if (!existsSync(viewerIndex)) {
+    throw new Error(
+      `PDF viewer is not built (${viewerIndex} not found). Run \`npm run build:viewer\` first.`,
+    );
+  }
 }
 
 export interface PdfArchiveStackProps extends StackProps {
@@ -359,68 +374,16 @@ export class PdfArchiveStack extends Stack {
       maxTtl: Duration.days(365),
     });
 
-    // objects/* is deliberately left off Basic Auth (see withBasicAuth below):
-    // it's protected only by the key being an unguessable random id, same as
-    // before Basic Auth existed (see docs/pdf-distribution-design.md section
-    // 1). This lets a shared PDF link be fetched cross-origin (no Authorization
-    // header involved, so no CORS preflight to get rejected by an auth check,
-    // and no credential to hand to a third-party page's JS) while keeping the
-    // full CloudFront cache/free-tier benefit (unlike a signed S3 URL, which
-    // would bypass CloudFront entirely). The listing (`/`) and manifest.json
-    // still require it, since either one leaking would let anyone enumerate
-    // every id without needing to already know it.
-    const objectsCorsPolicy = new ResponseHeadersPolicy(
-      this,
-      "ObjectsCorsPolicy",
-      {
-        responseHeadersPolicyName: `${NAMING_PREFIX}-objects-cors`,
-        comment: "Allows cross-origin fetch() of objects/* PDFs.",
-        corsBehavior: {
-          accessControlAllowCredentials: false,
-          accessControlAllowHeaders: ["*"],
-          accessControlAllowMethods: ["GET", "HEAD"],
-          accessControlAllowOrigins: ["*"],
-          // Accept-Ranges/Content-Range/ETag aren't in the CORS safelisted-
-          // response-header set, so without listing them a cross-origin
-          // viewer's JS can't read them even though the browser received
-          // them - breaking Range-based partial loading (needs Accept-Ranges
-          // / Content-Range to know what it got and the total size) and any
-          // ETag-based caching/change-detection logic. Content-Length *is*
-          // already safelisted (unlike the other three here) and doesn't
-          // strictly need listing, but is included for clarity.
-          accessControlExposeHeaders: [
-            "Accept-Ranges",
-            "Content-Range",
-            "Content-Length",
-            "ETag",
-          ],
-          originOverride: true,
-        },
-      },
-    );
+    // objects/* is behind the site's Basic Auth like everything else (see
+    // docs/pdf-distribution-design.md section 11). It used to be left off it
+    // (section 10) so an external, cross-origin viewer could fetch() PDFs;
+    // now that the viewer (viewer/, served at /viewer/) is on this same
+    // origin, the browser sends the cached Basic Auth credentials with its
+    // fetch(), <img> thumbnails and download links, and no CORS response
+    // headers or OPTIONS preflight handling are needed either.
 
-    // A cross-origin fetch() that isn't CORS-simple (e.g. a Range header,
-    // which PDF viewers commonly use for partial loads) makes the browser
-    // send an OPTIONS preflight first. S3 has no CORS config of its own and
-    // OPTIONS isn't in AllowedMethods.ALLOW_GET_HEAD (this behavior's
-    // default), so without this, CloudFront would reject the preflight
-    // itself with 403 before the response-headers policy above ever gets a
-    // chance to apply - failing the fetch even though the eventual GET would
-    // have worked. This function answers OPTIONS directly instead of
-    // forwarding it to origin.
-    const objectsCorsPreflightFunction = new CloudFrontFunction(
-      this,
-      "ObjectsCorsPreflightFunction",
-      {
-        functionName: `${NAMING_PREFIX}-objects-cors-preflight`,
-        code: FunctionCode.fromFile({
-          filePath: join(__dirname, "objects-cors-preflight-function.js"),
-        }),
-        runtime: FunctionRuntime.JS_2_0,
-      },
-    );
-
-    // Site-wide Basic Auth: covers the web listing and manifest.json. Runs on
+    // Site-wide Basic Auth: covers every viewer-facing path (the web listing
+    // and viewer, manifest.json, objects/* and the /api/* endpoints). Runs on
     // viewer-request, so it's checked on every request, including ones that
     // would otherwise be served straight from the CloudFront cache.
     //
@@ -447,11 +410,9 @@ export class PdfArchiveStack extends Stack {
       },
     );
 
-    // Every behavior that should require Basic Auth must be built through
-    // this helper rather than attaching functionAssociations by hand - it's
-    // not universal, though: objects/* deliberately omits it (see above) and
-    // has its own, different functionAssociations for the CORS preflight
-    // shortcut instead.
+    // Every behavior must be built through this helper rather than attaching
+    // functionAssociations by hand, so none can be left off Basic Auth by
+    // accident.
     const withBasicAuth = (behavior: BehaviorOptions): BehaviorOptions => ({
       ...behavior,
       functionAssociations: [
@@ -491,21 +452,11 @@ export class PdfArchiveStack extends Stack {
         cachePolicy: webCachePolicy,
       }),
       additionalBehaviors: {
-        [`${OBJECTS_PREFIX}*`]: {
+        [`${OBJECTS_PREFIX}*`]: withBasicAuth({
           origin: dataOrigin,
           viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
           cachePolicy: objectsCachePolicy,
-          responseHeadersPolicy: objectsCorsPolicy,
-          // OPTIONS must be allowed here or CloudFront rejects the preflight
-          // itself (403) before objectsCorsPreflightFunction ever runs.
-          allowedMethods: AllowedMethods.ALLOW_GET_HEAD_OPTIONS,
-          functionAssociations: [
-            {
-              function: objectsCorsPreflightFunction,
-              eventType: FunctionEventType.VIEWER_REQUEST,
-            },
-          ],
-        },
+        }),
         [MANIFEST_KEY]: withBasicAuth({
           origin: dataOrigin,
           viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
@@ -592,6 +543,7 @@ export class PdfArchiveStack extends Stack {
       description: "The site's domain: open https://<this>/ in a browser",
     });
 
+    assertViewerBuilt();
     new BucketDeployment(this, "WebDeployment", {
       sources: [Source.asset(WEB_DIR)],
       destinationBucket: webBucket,
