@@ -238,8 +238,20 @@ repo/
 
 ## 10. `objects/*`のCORS対応(Basic認証を外す)
 
+> このセクションの内容(Basic認証を外す・CORSヘッダーを付ける)はセクション11ですべて廃止した。経緯として残す。
+
 - `objects/*`(PDF本体)からBasic認証を外し、代わりに`Access-Control-Allow-Origin: *`を返すCloudFront Response Headers Policyを付与する([#53](https://github.com/ot-nemoto/xxxapp/issues/53))
 - 背景: `/`(一覧)・`manifest.json`にBasic認証を追加した(#21)後も、`objects/*`自体は元々セクション1の「ランダムな文字列で推測しにくくする」設計だけで十分保護されている。別ドメインのページからPDFを`fetch`で読み込みたいという要望に対し、Basic認証が絡むとCORSのpreflight(OPTIONS)がAuthorizationヘッダー無しで来て認証エラーになる、または別ドメインのJSに資格情報を持たせる必要がある、という問題があったため、`objects/*`だけ元の設計(ランダムIDのみで保護)に戻した
 - **`/`・`manifest.json`はBasic認証を維持する**。ここを外すと全PDFのID・タイトルが誰でも見えるようになり、「ランダムIDだから安全」という前提が崩れるため
 - 代替案として、S3署名付きURL(有効期限あり)+S3ネイティブCORSも検討したが、CloudFrontを経由しないため365日キャッシュ・無料枠の恩恵が無くなる。CloudFrontの署名付きURL(Trusted Key Group)でキャッシュを維持する案も検討したが、既存のBasic認証Function(viewer-request)と別レイヤーの話になり、Functionの改修(署名検証をパスしたリクエストは認証スキップする分岐)が必要で複雑さが増すため見送った
 - **トレードオフ**: `objects/*`のURLを知っている人は、期限なく永続的にアクセスできる(署名付きURLのような自動失効は無い)。共有したPDFへのアクセスを後から止めたい場合は、そのPDFを削除するか別IDで再アップロードし直す必要がある
+
+## 11. PDFビューアの取り込み(CORS対応の廃止・`objects/*`のBasic認証復活)
+
+- 「別画面で開く」の遷移先を、別ドメイン(GitHub Pages)の[ot-nemoto/pdf-viewer](https://github.com/ot-nemoto/pdf-viewer)から、このリポジトリに取り込んだビューア(`viewer/`。`/viewer/index.html`で配信)に変更した。CloudFrontの`defaultRootObject`は`/`にしか効かず、OACのS3オリジンはディレクトリインデックスを持たない(`/viewer/`は存在しないキー`viewer/`を要求して403になる)ため、リンクは`index.html`まで指定する
+- ビューアは一覧と同じCloudFrontディストリビューションから配信されるため、`objects/*`の取得は同一オリジンになる。そのためセクション10で追加した`objects/*`のCORS Response Headers Policyと、OPTIONSプリフライトに応答するCloudFront Functionは廃止した(`objects/*`はデフォルトのGET/HEADのみ)
+- Data BucketのS3ネイティブCORS(ブラウザからpresigned URLへのPUT用、セクション6)はアップロード用で別物のため維持する
+- **`objects/*`にBasic認証を掛け直した**(セクション10を撤回)。外していた理由は別ドメインのビューアからの`fetch`のためだけで、同一オリジンになった今は、ビューアの`fetch`・サムネイルの`<img>`・ダウンロードリンクのいずれにもブラウザが記憶したBasic認証の資格情報が付くため不要になった。これでセクション10のトレードオフ(URLを知っていれば誰でも期限なくアクセスできる)も解消される。代わりに、PDFのURLを第三者に共有する場合は相手にも資格情報が必要になる
+- Basic認証は`viewer-request`で検証するため、CloudFrontにキャッシュ済み(365日)のPDFでも毎回認証される
+- ビルド・デプロイ: `viewer/`をViteでビルドし、出力を`web/viewer/`(gitignore対象)に置く。既存の`web/`の`BucketDeployment`がそのままアップロード・invalidationする。未ビルドのままデプロイすると「別画面で開く」が404になる(かつ既存のビューアがpruneで消える)ため、CDKの合成時に`web/viewer/index.html`の存在を検査し、無ければエラーにする
+- 同一オリジンのPDFは確認ダイアログ(第三者が作ったリンクで任意のPDFを開かせないためのもの)を出さずに開く。別オリジンのURLを`?pdf=`に渡した場合は従来どおり確認ダイアログを出す(CORSが無いと読めない点も従来どおり)

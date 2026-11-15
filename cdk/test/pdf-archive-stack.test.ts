@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -13,6 +15,7 @@ import { App } from "aws-cdk-lib";
 import { Match, Template } from "aws-cdk-lib/assertions";
 import { OBJECTS_PREFIX } from "../lib/config";
 import {
+  assertViewerBuilt,
   PdfArchiveStack,
   WEB_DIR,
   webInvalidationPaths,
@@ -393,7 +396,7 @@ function hasBasicAuthAssociation(behavior: {
   );
 }
 
-test("Basic Auth is associated with the default (web) and manifest.json behaviors, but not objects/*", () => {
+test("Basic Auth is associated with the default (web) behavior and every additional behavior, objects/* included", () => {
   const template = synthTemplate();
 
   const [distribution] = Object.values(
@@ -402,22 +405,29 @@ test("Basic Auth is associated with the default (web) and manifest.json behavior
   const config = distribution.Properties.DistributionConfig;
 
   assert.ok(hasBasicAuthAssociation(config.DefaultCacheBehavior));
-
-  const manifestBehavior = config.CacheBehaviors.find(
-    (b: { PathPattern: string }) => b.PathPattern === "manifest.json",
-  );
-  assert.ok(hasBasicAuthAssociation(manifestBehavior));
-
-  const objectsBehavior = config.CacheBehaviors.find(
-    (b: { PathPattern: string }) => b.PathPattern === "objects/*",
-  );
-  assert.ok(
-    !hasBasicAuthAssociation(objectsBehavior),
-    "objects/* must not have Basic Auth - it's protected only by the unguessable random id",
-  );
+  for (const pathPattern of [
+    "objects/*",
+    "manifest.json",
+    "/api/upload-url",
+    "/api/delete-pdf",
+    "/api/update-metadata",
+  ]) {
+    assert.ok(
+      config.CacheBehaviors.some(
+        (b: { PathPattern: string }) => b.PathPattern === pathPattern,
+      ),
+      `expected a ${pathPattern} cache behavior`,
+    );
+  }
+  for (const behavior of config.CacheBehaviors) {
+    assert.ok(
+      hasBasicAuthAssociation(behavior),
+      `${behavior.PathPattern} must require Basic Auth`,
+    );
+  }
 });
 
-test("objects/* allows OPTIONS and answers preflight itself, so a non-simple cross-origin fetch() isn't rejected before the CORS policy can apply", () => {
+test("objects/* has no CORS response headers or preflight handling - the viewer is same-origin", () => {
   const template = synthTemplate();
 
   const [distribution] = Object.values(
@@ -428,25 +438,62 @@ test("objects/* allows OPTIONS and answers preflight itself, so a non-simple cro
     (b: { PathPattern: string }) => b.PathPattern === "objects/*",
   );
 
+  // Default GET/HEAD only: no OPTIONS for a cross-origin preflight.
   assert.deepEqual(
-    [...objectsBehavior.AllowedMethods].sort(),
-    ["GET", "HEAD", "OPTIONS"].sort(),
+    [...(objectsBehavior.AllowedMethods ?? ["GET", "HEAD"])].sort(),
+    ["GET", "HEAD"],
   );
+  // Only Basic Auth (checked above) - no preflight-answering function.
+  assert.equal(objectsBehavior.FunctionAssociations.length, 1);
+  assert.equal(objectsBehavior.ResponseHeadersPolicyId, undefined);
+  template.resourceCountIs("AWS::CloudFront::ResponseHeadersPolicy", 0);
 
-  const associations = objectsBehavior.FunctionAssociations ?? [];
-  assert.equal(associations.length, 1);
-  assert.equal(associations[0].EventType, "viewer-request");
-  assert.match(
-    associations[0].FunctionARN["Fn::GetAtt"][0],
-    /^ObjectsCorsPreflightFunction/,
+  // Only the Basic Auth function remains.
+  const functions = Object.keys(
+    template.findResources("AWS::CloudFront::Function"),
   );
+  assert.equal(functions.length, 1);
+  assert.match(functions[0], /^BasicAuthFunction/);
+});
 
-  template.hasResourceProperties(
-    "AWS::CloudFront::Function",
-    Match.objectLike({
-      FunctionCode: Match.stringLikeRegexp('request\\.method === "OPTIONS"'),
-    }),
+test("the built PDF viewer (web/viewer/) is part of the web deployment", () => {
+  const template = synthTemplate();
+
+  const [deployment] = Object.values(
+    template.findResources("Custom::CDKBucketDeployment"),
   );
+  const paths: string[] = deployment.Properties.DistributionPaths;
+  assert.ok(paths.includes("/viewer/index.html"));
+});
+
+test("the list page's viewer link points at a file that's actually deployed (no directory index on the S3 origin)", () => {
+  const commonJs = readFileSync(join(WEB_DIR, "common.js"), "utf-8");
+  const [, viewerPath] =
+    commonJs.match(/const PDF_VIEWER_PATH = "([^"]+)";/) ?? [];
+  assert.ok(viewerPath, "expected PDF_VIEWER_PATH in web/common.js");
+  // CloudFront's defaultRootObject only covers "/", so a path ending in "/"
+  // would 403 rather than serve index.html.
+  assert.ok(!viewerPath.endsWith("/"), `directory path: ${viewerPath}`);
+  assert.ok(existsSync(join(WEB_DIR, viewerPath)), `missing: ${viewerPath}`);
+});
+
+test("the built viewer has no .mjs files (a module Worker needs a JavaScript Content-Type, which BucketDeployment may not guess for .mjs)", () => {
+  const mjs = readdirSync(join(WEB_DIR, "viewer"), { recursive: true })
+    .map(String)
+    .filter((name) => name.endsWith(".mjs"));
+  assert.deepEqual(mjs, []);
+});
+
+test("assertViewerBuilt throws until web/viewer/index.html exists", () => {
+  const dir = mkdtempSync(join(tmpdir(), "web-"));
+  try {
+    assert.throws(() => assertViewerBuilt(dir), /npm run build:viewer/);
+    mkdirSync(join(dir, "viewer"));
+    writeFileSync(join(dir, "viewer", "index.html"), "");
+    assert.doesNotThrow(() => assertViewerBuilt(dir));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 type CacheBehavior = {
@@ -782,57 +829,6 @@ test("Data Bucket allows browser PUT to a presigned URL only from the distributi
         Resource: { "Fn::GetAtt": [dataBucketId, "Arn"] },
       },
     ],
-  );
-});
-
-test("objects/* returns a permissive CORS response header policy allowing cross-origin fetch()", () => {
-  const template = synthTemplate();
-
-  const [distribution] = Object.values(
-    template.findResources("AWS::CloudFront::Distribution"),
-  );
-  const config = distribution.Properties.DistributionConfig;
-  const objectsBehavior = config.CacheBehaviors.find(
-    (b: { PathPattern: string }) => b.PathPattern === "objects/*",
-  );
-  assert.ok(
-    objectsBehavior.ResponseHeadersPolicyId,
-    "expected objects/* to have a ResponseHeadersPolicy attached",
-  );
-
-  const manifestBehavior = config.CacheBehaviors.find(
-    (b: { PathPattern: string }) => b.PathPattern === "manifest.json",
-  );
-  assert.equal(
-    manifestBehavior.ResponseHeadersPolicyId,
-    undefined,
-    "manifest.json must not get the same permissive CORS policy",
-  );
-
-  template.hasResourceProperties(
-    "AWS::CloudFront::ResponseHeadersPolicy",
-    Match.objectLike({
-      ResponseHeadersPolicyConfig: Match.objectLike({
-        CorsConfig: Match.objectLike({
-          AccessControlAllowCredentials: false,
-          AccessControlAllowOrigins: { Items: ["*"] },
-          AccessControlAllowMethods: { Items: Match.arrayWith(["GET"]) },
-          // Accept-Ranges/Content-Range/ETag aren't CORS safelisted, so a
-          // cross-origin viewer's JS can't read them without this - which
-          // Range-based partial loading (PDF viewers) depends on.
-          // Content-Length is already safelisted; listed here for clarity.
-          AccessControlExposeHeaders: {
-            Items: Match.arrayWith([
-              "Accept-Ranges",
-              "Content-Range",
-              "Content-Length",
-              "ETag",
-            ]),
-          },
-          OriginOverride: true,
-        }),
-      }),
-    }),
   );
 });
 

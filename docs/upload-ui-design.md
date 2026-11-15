@@ -21,7 +21,7 @@ flowchart LR
         Static["/, /index.html, /app.js, /style.css"]
         UploadApi["/api/upload-url (NEW)"]
         ManifestPath["manifest.json"]
-        ObjectsPath["objects/*<br/>(Basic Auth無し)"]
+        ObjectsPath["objects/*<br/>(当時はBasic Auth無し。現在は有り)"]
     end
 
     subgraph Storage["S3"]
