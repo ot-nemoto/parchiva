@@ -17,7 +17,9 @@ export default defineConfig({
     // unless told to - without this, stale hashed assets from earlier builds
     // would pile up and get deployed too.
     emptyOutDir: true,
-    rollupOptions: {
+    // (rolldownOptions, not the rollupOptions alias: Vite 8 bundles with
+    // Rolldown, and cdk/test checks that no .mjs ends up in web/viewer/.)
+    rolldownOptions: {
       output: {
         // PDF.js's worker is bundled as pdf.worker.min-<hash>.mjs and loaded
         // as a module Worker, which browsers refuse unless it's served with a

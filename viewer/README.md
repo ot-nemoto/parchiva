@@ -1,6 +1,6 @@
 # PDFビューア
 
-[ot-nemoto/pdf-viewer](https://github.com/ot-nemoto/pdf-viewer)(コミット `59729606d2accee5b70d8f479c2d7cf44b7a4fad`)を取り込んだもの。サイト一覧の「別画面で開く」から `/viewer/?pdf=<PDFのURL>` として開かれる。機能・URLパラメータの仕様は取り込み元の `docs/` を参照。
+[ot-nemoto/pdf-viewer](https://github.com/ot-nemoto/pdf-viewer)(コミット `59729606d2accee5b70d8f479c2d7cf44b7a4fad`)を取り込んだもの。サイト一覧の「別画面で開く」から `/viewer/index.html?pdf=<PDFのURL>` として開かれる(本番は S3 オリジンでディレクトリインデックスが無いため、`/viewer/` ではなく `index.html` まで指定する)。機能・URLパラメータの仕様は取り込み元の `docs/` を参照。
 
 ## 取り込み元からの変更点
 

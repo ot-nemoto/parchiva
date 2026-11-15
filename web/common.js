@@ -4,7 +4,10 @@
 
 // The bundled PDF viewer (built from viewer/ into web/viewer/) is served from
 // this same origin, so it reads objects/* PDFs without any CORS headers.
-const PDF_VIEWER_PATH = "/viewer/";
+// Must name index.html explicitly: CloudFront's defaultRootObject only
+// applies to "/", and the S3 (OAC) origin has no directory indexes, so
+// "/viewer/" would request the nonexistent key "viewer/" and get a 403.
+const PDF_VIEWER_PATH = "/viewer/index.html";
 
 export function buildPdfViewerUrl(key) {
   // The viewer's ?pdf= only accepts an absolute http(s) URL, so resolve `key`

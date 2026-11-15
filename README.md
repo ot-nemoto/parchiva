@@ -139,7 +139,7 @@ curl -s -u "$BASIC_AUTH_USER:$BASIC_AUTH_PASSWORD" "https://$SITE_DOMAIN/manifes
 
 ## PDFをブラウザで表示する
 
-サイトの一覧(`/`)で、各PDFの「別画面で開く」を押すと、新しいタブでPDFビューア(`/viewer/?pdf=<PDFのURL>`)が開く。ページ送り(`←` `→`)・ズーム・自動ページ送りができる。
+サイトの一覧(`/`)で、各PDFの「別画面で開く」を押すと、新しいタブでPDFビューア(`/viewer/index.html?pdf=<PDFのURL>`)が開く。ページ送り(`←` `→`)・ズーム・自動ページ送りができる。
 
 PDFビューアは[ot-nemoto/pdf-viewer](https://github.com/ot-nemoto/pdf-viewer)を[viewer/](viewer/)に取り込んだもので、一覧と同じCloudFrontディストリビューション(同一オリジン)から配信される。そのため`objects/*`にCORSヘッダーは付けておらず、PDFの取得にもブラウザが記憶したBasic認証の資格情報がそのまま使われる。取り込み元との差分は[viewer/README.md](viewer/README.md)を参照。
 
@@ -199,7 +199,7 @@ cat /tmp/thumbnail-response.json
 
 ## サイトへのアクセス
 
-サイト全体(Web一覧`/`・PDFビューア`/viewer/`・`manifest.json`・PDF本体とサムネイル`objects/*`・`/api/*`)にBasic認証が掛かっている(CloudFront Functionで検証)。ブラウザでは初回のみ入力を求められ、以降はブラウザが認証情報を記憶する(ブラウザを閉じるまでなど。詳細は#21のコメント参照)。認証情報はGitHub Secrets(`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`)で管理している。忘れた場合はトラブルシューティングの「Basic認証の資格情報を確認する」を参照。
+サイト全体(Web一覧`/`・PDFビューア`/viewer/*`・`manifest.json`・PDF本体とサムネイル`objects/*`・`/api/*`)にBasic認証が掛かっている(CloudFront Functionで検証)。ブラウザでは初回のみ入力を求められ、以降はブラウザが認証情報を記憶する(ブラウザを閉じるまでなど。詳細は#21のコメント参照)。認証情報はGitHub Secrets(`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`)で管理している。忘れた場合はトラブルシューティングの「Basic認証の資格情報を確認する」を参照。
 
 **PDFのURL(`objects/*`)も認証無しでは開けない**。以前は認証を外していた([#53](https://github.com/ot-nemoto/xxxapp/issues/53))が、PDFビューアを同一ドメインに取り込んだため再び掛けた([docs/pdf-distribution-design.md](docs/pdf-distribution-design.md)セクション11)。PDFのURLを誰かに共有する場合、相手にもBasic認証の資格情報が必要になる。後からアクセスを止めたい場合は、一覧の「削除」(上記「PDFを削除する」)で削除する。削除するとCloudFrontのキャッシュも無効化されるので、通常は数分以内に配信が止まる。
 

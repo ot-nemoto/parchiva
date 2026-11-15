@@ -248,7 +248,7 @@ repo/
 
 ## 11. PDFビューアの取り込み(CORS対応の廃止・`objects/*`のBasic認証復活)
 
-- 「別画面で開く」の遷移先を、別ドメイン(GitHub Pages)の[ot-nemoto/pdf-viewer](https://github.com/ot-nemoto/pdf-viewer)から、このリポジトリに取り込んだビューア(`viewer/`。`/viewer/`で配信)に変更した
+- 「別画面で開く」の遷移先を、別ドメイン(GitHub Pages)の[ot-nemoto/pdf-viewer](https://github.com/ot-nemoto/pdf-viewer)から、このリポジトリに取り込んだビューア(`viewer/`。`/viewer/index.html`で配信)に変更した。CloudFrontの`defaultRootObject`は`/`にしか効かず、OACのS3オリジンはディレクトリインデックスを持たない(`/viewer/`は存在しないキー`viewer/`を要求して403になる)ため、リンクは`index.html`まで指定する
 - ビューアは一覧と同じCloudFrontディストリビューションから配信されるため、`objects/*`の取得は同一オリジンになる。そのためセクション10で追加した`objects/*`のCORS Response Headers Policyと、OPTIONSプリフライトに応答するCloudFront Functionは廃止した(`objects/*`はデフォルトのGET/HEADのみ)
 - Data BucketのS3ネイティブCORS(ブラウザからpresigned URLへのPUT用、セクション6)はアップロード用で別物のため維持する
 - **`objects/*`にBasic認証を掛け直した**(セクション10を撤回)。外していた理由は別ドメインのビューアからの`fetch`のためだけで、同一オリジンになった今は、ビューアの`fetch`・サムネイルの`<img>`・ダウンロードリンクのいずれにもブラウザが記憶したBasic認証の資格情報が付くため不要になった。これでセクション10のトレードオフ(URLを知っていれば誰でも期限なくアクセスできる)も解消される。代わりに、PDFのURLを第三者に共有する場合は相手にも資格情報が必要になる

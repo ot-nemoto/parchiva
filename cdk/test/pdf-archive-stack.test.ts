@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -462,6 +464,24 @@ test("the built PDF viewer (web/viewer/) is part of the web deployment", () => {
   );
   const paths: string[] = deployment.Properties.DistributionPaths;
   assert.ok(paths.includes("/viewer/index.html"));
+});
+
+test("the list page's viewer link points at a file that's actually deployed (no directory index on the S3 origin)", () => {
+  const commonJs = readFileSync(join(WEB_DIR, "common.js"), "utf-8");
+  const [, viewerPath] =
+    commonJs.match(/const PDF_VIEWER_PATH = "([^"]+)";/) ?? [];
+  assert.ok(viewerPath, "expected PDF_VIEWER_PATH in web/common.js");
+  // CloudFront's defaultRootObject only covers "/", so a path ending in "/"
+  // would 403 rather than serve index.html.
+  assert.ok(!viewerPath.endsWith("/"), `directory path: ${viewerPath}`);
+  assert.ok(existsSync(join(WEB_DIR, viewerPath)), `missing: ${viewerPath}`);
+});
+
+test("the built viewer has no .mjs files (a module Worker needs a JavaScript Content-Type, which BucketDeployment may not guess for .mjs)", () => {
+  const mjs = readdirSync(join(WEB_DIR, "viewer"), { recursive: true })
+    .map(String)
+    .filter((name) => name.endsWith(".mjs"));
+  assert.deepEqual(mjs, []);
 });
 
 test("assertViewerBuilt throws until web/viewer/index.html exists", () => {
