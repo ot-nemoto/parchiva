@@ -32,10 +32,13 @@ SITE_DOMAIN=$(aws cloudformation describe-stacks --stack-name pdf-archive-stack 
 export BASIC_AUTH_USER="任意のユーザー名"
 export BASIC_AUTH_PASSWORD="任意のパスワード"
 
+npm ci --prefix viewer   # 初回のみ
+npm run build:viewer     # PDFビューア(viewer/)を web/viewer/ にビルドする
+
 npx cdk deploy <スタック名>
 ```
 
-環境変数が未設定の場合、`cdk synth`/`cdk deploy`はエラーで停止する。
+環境変数が未設定の場合、またはPDFビューアが未ビルド(`web/viewer/index.html`が無い)の場合、`cdk synth`/`cdk deploy`はエラーで停止する。
 
 Basic認証の資格情報を変更したい場合は`scripts/set-basic-auth.sh`で更新+再デプロイまで1コマンドで実行できる(GitHub Secretsの更新→`workflow_dispatch`トリガー→完了まで待機、を行う)。
 
@@ -134,6 +137,14 @@ curl -s -u "$BASIC_AUTH_USER:$BASIC_AUTH_PASSWORD" "https://$SITE_DOMAIN/manifes
 
 `"status": "confirmed"`になっていればアップロード完了。サイトの一覧(`/`)にも表示される(ブラウザでは初回アクセス時にユーザー名/パスワードの入力を求められる)。
 
+## PDFをブラウザで表示する
+
+サイトの一覧(`/`)で、各PDFの「別画面で開く」を押すと、新しいタブでPDFビューア(`/viewer/index.html?pdf=<PDFのURL>`)が開く。ページ送り(`←` `→`)・ズーム・自動ページ送りができる。
+
+PDFビューアは[ot-nemoto/pdf-viewer](https://github.com/ot-nemoto/pdf-viewer)を[viewer/](viewer/)に取り込んだもので、一覧と同じCloudFrontディストリビューション(同一オリジン)から配信される。そのため`objects/*`にCORSヘッダーは付けておらず、PDFの取得にもブラウザが記憶したBasic認証の資格情報がそのまま使われる。取り込み元との差分は[viewer/README.md](viewer/README.md)を参照。
+
+ローカルで動かす場合は`npm --prefix viewer run dev`(`http://localhost:5173/viewer/`)。テストは`npm run test:viewer`。
+
 ## タイトル・タグ・説明を編集する
 
 サイトの一覧(`/`)で、各PDFの「編集」を押すと、その場でタイトル・タグ・説明を直せる。「保存」で反映され、「キャンセル」で元に戻る。
@@ -188,9 +199,9 @@ cat /tmp/thumbnail-response.json
 
 ## サイトへのアクセス
 
-Web一覧(`/`)・`manifest.json`にBasic認証が掛かっている(CloudFront Functionで検証)。ブラウザでは初回のみ入力を求められ、以降はブラウザが認証情報を記憶する(ブラウザを閉じるまでなど。詳細は#21のコメント参照)。認証情報はGitHub Secrets(`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`)で管理している。忘れた場合はトラブルシューティングの「Basic認証の資格情報を確認する」を参照。
+サイト全体(Web一覧`/`・PDFビューア`/viewer/*`・`manifest.json`・PDF本体とサムネイル`objects/*`・`/api/*`)にBasic認証が掛かっている(CloudFront Functionで検証)。ブラウザでは初回のみ入力を求められ、以降はブラウザが認証情報を記憶する(ブラウザを閉じるまでなど。詳細は#21のコメント参照)。認証情報はGitHub Secrets(`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`)で管理している。忘れた場合はトラブルシューティングの「Basic認証の資格情報を確認する」を参照。
 
-**PDFダウンロード(`objects/*`)にはBasic認証が掛かっていない**([#53](https://github.com/ot-nemoto/xxxapp/issues/53))。ランダムなID(推測不可能)だけで保護されており、URLを知っている人は誰でも・期限なくアクセスできる(`Access-Control-Allow-Origin: *`も付与しているため、別ドメインのページから`fetch`で読み込むことも可能)。共有したくない場合は一覧・`manifest.json`を通じてURLを知られないようにする以外に制限手段は無い。後からアクセスを止めたい場合は、一覧の「削除」(上記「PDFを削除する」)で削除する。削除するとCloudFrontのキャッシュも無効化されるので、通常は数分以内に配信が止まる。
+**PDFのURL(`objects/*`)も認証無しでは開けない**。以前は認証を外していた([#53](https://github.com/ot-nemoto/xxxapp/issues/53))が、PDFビューアを同一ドメインに取り込んだため再び掛けた([docs/pdf-distribution-design.md](docs/pdf-distribution-design.md)セクション11)。PDFのURLを誰かに共有する場合、相手にもBasic認証の資格情報が必要になる。後からアクセスを止めたい場合は、一覧の「削除」(上記「PDFを削除する」)で削除する。削除するとCloudFrontのキャッシュも無効化されるので、通常は数分以内に配信が止まる。
 
 ## トラブルシューティング
 

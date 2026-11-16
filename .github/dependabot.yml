@@ -25,6 +25,19 @@ updates:
       - dependency-name: typescript
         update-types: ["version-update:semver-major"]
 
+  # The bundled PDF viewer (viewer/) has its own package.json/lockfile.
+  - package-ecosystem: npm
+    directory: /viewer
+    schedule:
+      interval: weekly
+      day: monday
+    target-branch: develop
+    groups:
+      viewer-production-dependencies:
+        dependency-type: production
+      viewer-development-dependencies:
+        dependency-type: development
+
   - package-ecosystem: devcontainers
     directory: /
     schedule:
