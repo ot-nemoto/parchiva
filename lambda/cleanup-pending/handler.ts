@@ -23,8 +23,7 @@ interface CleanupResult {
 }
 
 type PlannedAction =
-  | { kind: "confirm"; size: number | undefined }
-  | { kind: "delete" };
+  { kind: "confirm"; size: number | undefined } | { kind: "delete" };
 
 /**
  * Self-heals or removes manifest.json entries stuck in "pending" for longer

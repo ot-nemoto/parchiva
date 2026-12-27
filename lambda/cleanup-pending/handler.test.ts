@@ -26,9 +26,7 @@ function makeEntry(
 }
 
 type HeadOutcome =
-  | { found: true; size: number }
-  | { found: false }
-  | { error: Error };
+  { found: true; size: number } | { found: false } | { error: Error };
 
 /** Fake S3Client covering Get/Put (manifest.json) and HeadObject (per-key outcomes), no real AWS calls. */
 function makeFakeS3(
