@@ -178,7 +178,7 @@ Lambda同期呼び出しは6MB、API Gatewayは10MBのペイロード上限が�
 
 ## 6. ドメイン・DNS
 
-- 独自ドメインは使わず、CloudFrontのデフォルトドメイン(`dXXXXXXXX.cloudfront.net`、現在は`dpjn2ygf164gq.cloudfront.net`)で配信する([#111](https://github.com/ot-nemoto/parchiva/issues/111))
+- 独自ドメインは使わず、CloudFrontのデフォルトドメイン(`dXXXXXXXX.cloudfront.net`、現在は`d13u64rvqzuwyg.cloudfront.net`)で配信する([#111](https://github.com/ot-nemoto/parchiva/issues/111))
   - 以前は独自ドメイン`pdf.nemoto.click`(Cloudflare DNSへの手動CNAME登録 + us-east-1のACM証明書)を使っていた。これを廃止したことで、DNS・証明書まわりの手動作業と、us-east-1の証明書スタックが不要になった
 - ドメインはCDKでハードコードせず、`distribution.distributionDomainName`からデプロイ時に解決する
   - Data BucketのCORS(ブラウザからpresigned URLへのPUT用)で許可するオリジンも、これを使う

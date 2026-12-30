@@ -2,7 +2,7 @@
 
 約500MBまでのPDFをS3 + CloudFrontで配信する個人用アーカイブシステム。設計の詳細は[docs/pdf-distribution-design.md](docs/pdf-distribution-design.md)を参照。
 
-サイトのURLは[https://dpjn2ygf164gq.cloudfront.net/](https://dpjn2ygf164gq.cloudfront.net/)(独自ドメインは使わず、CloudFrontのデフォルトドメインで配信している)。Distributionを作り直すとこのドメインは変わる。このドキュメントではこのURLを「サイト」と呼ぶ。シェルで使う場合は、次のコマンドで最新の値を`SITE_DOMAIN`に入れる。
+サイトのURLは[https://d13u64rvqzuwyg.cloudfront.net/](https://d13u64rvqzuwyg.cloudfront.net/)(独自ドメインは使わず、CloudFrontのデフォルトドメインで配信している)。Distributionを作り直すとこのドメインは変わる。このドキュメントではこのURLを「サイト」と呼ぶ。シェルで使う場合は、次のコマンドで最新の値を`SITE_DOMAIN`に入れる。
 
 ```sh
 SITE_DOMAIN=$(aws cloudformation describe-stacks --stack-name parchiva-stack \
