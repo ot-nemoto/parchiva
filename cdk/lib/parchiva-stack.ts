@@ -112,6 +112,18 @@ export class ParchivaStack extends Stack {
       enforceSSL: true,
       // Holds original PDFs; never let a stack update/destroy delete real data.
       removalPolicy: RemovalPolicy.RETAIN,
+      // Lets a PDF deleted by mistake, or a bad manifest.json write, be undone
+      // for 30 days (see README "削除したPDFを元に戻す"). Deleted PDFs still
+      // stop being served right away: CloudFront may only read the current
+      // version. The lifecycle rule keeps old versions from piling up.
+      versioned: true,
+      lifecycleRules: [
+        {
+          id: "expire-old-versions",
+          noncurrentVersionExpiration: Duration.days(30),
+          expiredObjectDeleteMarker: true,
+        },
+      ],
       // No `cors` here: its allowed origin is the distribution's own domain,
       // which can't be referenced from this bucket (the distribution uses it
       // as an origin, so that would be circular). See DataBucketCors below.
