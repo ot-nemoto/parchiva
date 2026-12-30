@@ -18,9 +18,16 @@ import { NAMING_PREFIX, PRIMARY_REGION } from "./config";
 // reading the actual rejected AssumeRoleWithWebIdentity call in CloudTrail
 // during the first real deploy attempt, and cross-checked against
 // `gh api repos/ot-nemoto/xxxapp --jq '{owner_id: .owner.id, repo_id: .id}'`
-// (41175383 / 1358757701). These IDs don't change even if the repo is
-// renamed, so hardcoding them here is stable, not fragile.
-export const GITHUB_REPO = "ot-nemoto@41175383/xxxapp@1358757701";
+// (41175383 / 1358757701). The IDs survive a rename, but the names next to
+// them are matched too, so a renamed repo needs its new name listed here.
+//
+// Both names are trusted while the repo is being renamed from xxxapp to
+// parchiva, so deploys keep working on either side of the rename. Drop the
+// xxxapp entry once the rename is done.
+export const GITHUB_REPOS = [
+  "ot-nemoto@41175383/xxxapp@1358757701",
+  "ot-nemoto@41175383/parchiva@1358757701",
+];
 export const GITHUB_REF = "refs/heads/develop";
 
 // CDK bootstrap's own execution roles already hold the permissions `cdk
@@ -56,7 +63,9 @@ export class CicdStack extends Stack {
           "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
         },
         StringLike: {
-          "token.actions.githubusercontent.com:sub": `repo:${GITHUB_REPO}:ref:${GITHUB_REF}`,
+          "token.actions.githubusercontent.com:sub": GITHUB_REPOS.map(
+            (repo) => `repo:${repo}:ref:${GITHUB_REF}`,
+          ),
         },
       }),
       // IAM's own default (1 hour) is what aws-actions/configure-aws-

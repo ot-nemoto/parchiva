@@ -66,7 +66,7 @@ Node.jsに実用的な純粋JSのPDFラスタライザは無いため、ネイ�
 - **案C(採用)**: 専用Lambda `generate-thumbnail`を新設するが、S3には登録せず、**`update-manifest`が`confirmed`への更新に成功した直後に、Lambdaの非同期invoke(`InvocationType: Event`、fire-and-forget)で`generate-thumbnail`を呼び出す**
 - 案D(不採用): `update-manifest`自身にGhostscript呼び出しを組み込み、Lambdaを増やさない
 - **採用理由**: 案Cは案Bと異なり「`confirmed`になった後にしか呼ばれない」という順序が構成上保証される。また既存の`update-manifest`の役割(S3イベント→confirm)をほぼ変えずに済み、Ghostscript Layer・大きめのメモリ/タイムアウト/一時ストレージ(決定事項6)・専用の最小権限(決定事項5)を、重い処理を行う`generate-thumbnail`側だけに閉じ込められる。これは本リポジトリの「1 Lambda 1責務」という既存の構成(`issue-upload-url`/`update-manifest`/`cleanup-pending`/`delete-pdf`/`update-metadata`)にも合う
-  - 案Dとの比較: `confirmed`への書き込みはサムネイル生成より先に行うため、一覧が「反映」を確認する速さ(`manifest.json`への書き込みタイミングで決まる。一覧自体は初回読み込み時にしか`manifest.json`を取得せず自動更新はしない。ポーリングしているのは`scripts/upload.sh`のみ)は案C・Dで変わらない。それでも案Cを採るのは、Ghostscript Layerの追加・メモリ/タイムアウトの引き上げ(決定事項6)を`update-manifest`本体には一切持ち込まず、既存の最小権限([pdf-archive-stack.ts](../cdk/lib/pdf-archive-stack.ts)で`grantRead`+`grantPut`のみに絞っている設計)を変えたくないため
+  - 案Dとの比較: `confirmed`への書き込みはサムネイル生成より先に行うため、一覧が「反映」を確認する速さ(`manifest.json`への書き込みタイミングで決まる。一覧自体は初回読み込み時にしか`manifest.json`を取得せず自動更新はしない。ポーリングしているのは`scripts/upload.sh`のみ)は案C・Dで変わらない。それでも案Cを採るのは、Ghostscript Layerの追加・メモリ/タイムアウトの引き上げ(決定事項6)を`update-manifest`本体には一切持ち込まず、既存の最小権限([parchiva-stack.ts](../cdk/lib/parchiva-stack.ts)で`grantRead`+`grantPut`のみに絞っている設計)を変えたくないため
 - **`update-manifest`への追加は最小限にする**: `confirmEntry`は現状`Promise<void>`を返し、「実際に`pending`→`confirmed`の遷移を起こしたか」を呼び出し元に伝えていない([update-manifest/index.ts](../lambda/update-manifest/index.ts))。これを判別できるようシグネチャを変える案も検討したが、**`generate-thumbnail`をべき等にする(決定事項5に追記: 既に`thumbnailKey`があれば何もしない)ことで、この判別自体を不要にする**方が変更が小さい。そのため`update-manifest`の変更は、`event.Records.map(...)`内で各レコードの`confirmEntry(key)`が(例外を投げずに)完了した後、同じ`try/catch`のスコープで`generate-thumbnail`を無条件にinvokeする1行を足すだけにする(`confirmEntry`のシグネチャ・既存ロジックは変更しない)。`confirmEntry`が例外を投げた場合(次のレコードでの継続は既存の`Promise.allSettled`が担う)はinvokeを呼ばない
   - 既に`confirmed`だったレコード(S3イベント再送)でも同様にinvokeするが、`generate-thumbnail`側のべき等ガードで即終了するため無駄な計算(Ghostscript実行)は発生しない
 - **失敗の非伝播**: invoke呼び出し自体は`try/catch`で囲み、失敗(スロットリング等)してもログに残すだけで`update-manifest`のハンドラを失敗させない(`confirmed`化は既に完了しているため)
@@ -143,7 +143,7 @@ Node.jsに実用的な純粋JSのPDFラスタライザは無いため、ネイ�
 
 ### 9. PDFを削除したときのサムネイルの扱い
 
-`delete-pdf`([#67](https://github.com/ot-nemoto/xxxapp/issues/67)/[#73](https://github.com/ot-nemoto/xxxapp/issues/73))は本機能より先に実装済みで、現状`entry.key`(PDF本体)しか削除しない([handler.ts](../lambda/delete-pdf/handler.ts))。このままだと、サムネイル付きのPDFを削除しても、サムネイルのS3オブジェクトとCloudFrontキャッシュは残り続ける(参照する`manifest.json`のエントリは無くなるが、キーを知っていればいつまでもアクセスできてしまう)。
+`delete-pdf`([#67](https://github.com/ot-nemoto/parchiva/issues/67)/[#73](https://github.com/ot-nemoto/parchiva/issues/73))は本機能より先に実装済みで、現状`entry.key`(PDF本体)しか削除しない([handler.ts](../lambda/delete-pdf/handler.ts))。このままだと、サムネイル付きのPDFを削除しても、サムネイルのS3オブジェクトとCloudFrontキャッシュは残り続ける(参照する`manifest.json`のエントリは無くなるが、キーを知っていればいつまでもアクセスできてしまう)。
 
 - **対応(採用)**: `delete-pdf`の`handleRequest`に、`entry.thumbnailKey`がある場合はそれも合わせて削除する処理を追加する
   - S3削除: `entry.key`に加えて`entry.thumbnailKey`があれば`DeleteObjectCommand`でそれも削除する
@@ -157,7 +157,7 @@ Node.jsに実用的な純粋JSのPDFラスタライザは無いため、ネイ�
 - `lambda/generate-thumbnail/handler.ts`に`createHandler(...)`(S3・Ghostscriptの呼び出しを引数で受け取れる形にし、実際のバイナリ実行は本物のGhostscriptが無いテスト環境では実行しない。`execFile`をラップした関数を依存として注入し、偽実装で「gsに正しい引数で呼ばれたか」「その出力(ダミーファイル)がPutObjectされるか」を検証する)、`index.ts`に配線(`cleanup-pending`・`delete-pdf`と同じ構成)を置く
 - `handler.test.ts`: 正常系(`manifest.json`を読んでkey/confirmedを確認した上でのサムネイル生成・`thumbnailKey`書き込み)、id不明・`key`不一致・`pending`エントリ・既に`thumbnailKey`を持つ場合(べき等性)での無処理、Ghostscript実行失敗時に`manifest.json`を書き換えないこと、他の属性を保持すること、`update-metadata`等との書き込み競合(ETag不一致)時に`updateManifest`のリトライで両方の変更が残ること
 - `update-manifest`側: 各レコードで`confirmEntry`が成功した後に`generate-thumbnail`を無条件でinvokeすること(既に`confirmed`だった場合=S3イベント再送でも呼ぶこと)、`confirmEntry`が失敗したレコードではinvokeしないこと、invoke失敗(モック)が`update-manifest`のハンドラ自体を失敗させないことを、偽Lambdaクライアントで検証する
-- `cdk/test/pdf-archive-stack.test.ts`: `generate-thumbnail`のメモリ・タイムアウト・一時ストレージ・アーキテクチャ・Layerのアタッチ、権限の最小性(`objects/*`のGet/Put、`manifest.json`のGet/Put、DeleteObjectを持たないこと)、`update-manifest`が`generate-thumbnail`への`InvokeFunction`のみを持つこと、S3イベント通知が引き続き`update-manifest`1つだけであること
+- `cdk/test/parchiva-stack.test.ts`: `generate-thumbnail`のメモリ・タイムアウト・一時ストレージ・アーキテクチャ・Layerのアタッチ、権限の最小性(`objects/*`のGet/Put、`manifest.json`のGet/Put、DeleteObjectを持たないこと)、`update-manifest`が`generate-thumbnail`への`InvokeFunction`のみを持つこと、S3イベント通知が引き続き`update-manifest`1つだけであること
 - `delete-pdf`の既存テスト(`handler.test.ts`)に追加: `thumbnailKey`を持つエントリを削除すると、PDF・サムネイル両方が`DeleteObjectCommand`で削除され、invalidationの`Paths`に両方が含まれること(決定事項9)。`thumbnailKey`が無いエントリでは、既存テストの通り従来通りの挙動のままであること
 - 実機確認: 実際にPDFをアップロードし、①数秒〜数十秒後に`manifest.json`に`thumbnailKey`が付くこと、②一覧にサムネイルが表示されること、③意図的に壊れたPDF(または`gs`が失敗するような入力)で`confirmed`化自体は成功しサムネイル無しで一覧に出ること、④バックフィルの手動invoke手順、⑤サムネイル付きPDFを削除すると一覧から消え、サムネイルのURLも配信されなくなること(決定事項9)、を確認する
 
@@ -180,4 +180,4 @@ Node.jsに実用的な純粋JSのPDFラスタライザは無いため、ネイ�
 - [lambda/cleanup-pending/handler.ts](../lambda/cleanup-pending/handler.ts) — 手動invokeで運用するLambdaの既存パターン
 - [lambda/common/manifest.ts](../lambda/common/manifest.ts) — ETagによる楽観的排他制御の既存実装
 - [shelfio/ghostscript-lambda-layer](https://github.com/shelfio/ghostscript-lambda-layer) — 採用するLambda Layer
-- [cdk/lib/pdf-archive-stack.ts](../cdk/lib/pdf-archive-stack.ts)
+- [cdk/lib/parchiva-stack.ts](../cdk/lib/parchiva-stack.ts)

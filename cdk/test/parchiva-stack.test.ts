@@ -16,10 +16,10 @@ import { Match, Template } from "aws-cdk-lib/assertions";
 import { OBJECTS_PREFIX } from "../lib/config";
 import {
   assertViewerBuilt,
-  PdfArchiveStack,
+  ParchivaStack,
   WEB_DIR,
   webInvalidationPaths,
-} from "../lib/pdf-archive-stack";
+} from "../lib/parchiva-stack";
 
 // Synthesizing bundles every Lambda (esbuild), taking ~10s each time, and these
 // tests only ever read the resulting template, so it's built once and shared.
@@ -31,7 +31,7 @@ function synthTemplate(): Template {
 
 function buildTemplate(): Template {
   const app = new App();
-  const stack = new PdfArchiveStack(app, "TestStack", {
+  const stack = new ParchivaStack(app, "TestStack", {
     env: { account: "123456789012", region: "ap-northeast-1" },
     basicAuthUsername: "test-user",
     basicAuthPassword: "test-password",

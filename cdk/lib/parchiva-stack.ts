@@ -95,14 +95,14 @@ export function assertViewerBuilt(webDir: string = WEB_DIR): void {
   }
 }
 
-export interface PdfArchiveStackProps extends StackProps {
+export interface ParchivaStackProps extends StackProps {
   /** Credentials for the site-wide Basic Auth CloudFront Function. */
   basicAuthUsername: string;
   basicAuthPassword: string;
 }
 
-export class PdfArchiveStack extends Stack {
-  constructor(scope: Construct, id: string, props: PdfArchiveStackProps) {
+export class ParchivaStack extends Stack {
+  constructor(scope: Construct, id: string, props: ParchivaStackProps) {
     super(scope, id, props);
 
     const dataBucket = new Bucket(this, "DataBucket", {

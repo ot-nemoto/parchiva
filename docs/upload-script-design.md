@@ -63,7 +63,7 @@
    - タイムアウトしても失敗扱いにはしない(アップロード自体は成功しているため)。「反映待ちの可能性があります、後ほど手動で確認してください」という警告を表示して正常終了(exit code 0)
 5. **結果表示**
    - 成功時: `id`・ダウンロードURL(`https://{CloudFrontのドメイン}/objects/{id}.pdf`)・(確認できた場合)`confirmed`になった旨を標準出力に表示
-     - ドメインは`pdf-archive-stack`の出力`DistributionDomainName`から都度取得する([#111](https://github.com/ot-nemoto/xxxapp/issues/111))。取得できなくても失敗扱いにはしない
+     - ドメインは`pdf-archive-stack`の出力`DistributionDomainName`から都度取得する([#111](https://github.com/ot-nemoto/parchiva/issues/111))。取得できなくても失敗扱いにはしない
 
 ## 決定事項
 
