@@ -1,4 +1,4 @@
-# xxxapp - PDF配信システム
+# parchiva - PDF配信システム
 
 約500MBまでのPDFをS3 + CloudFrontで配信する個人用アーカイブシステム。設計の詳細は[docs/pdf-distribution-design.md](docs/pdf-distribution-design.md)を参照。
 
@@ -26,7 +26,7 @@ SITE_DOMAIN=$(aws cloudformation describe-stacks --stack-name pdf-archive-stack 
 - `pdf-archive-cicd-stack`自体を(初回セットアップ後に)変更した時(意図的に自動デプロイの対象外にしている。理由は[docs/cd-design.md](docs/cd-design.md)セクション2参照)
 - GitHub Actionsが使えない状況での緊急デプロイ
 
-これらのスタックはBasic認証の資格情報も必要とする(`cdk/bin/pdf-archive.ts`が対象スタックに関わらず`PdfArchiveStack`を構築するため)。手動デプロイする場合は、リポジトリには一切コミットせず環境変数で渡す。
+これらのスタックはBasic認証の資格情報も必要とする(`cdk/bin/parchiva.ts`が対象スタックに関わらず`ParchivaStack`を構築するため)。手動デプロイする場合は、リポジトリには一切コミットせず環境変数で渡す。
 
 ```sh
 export BASIC_AUTH_USER="任意のユーザー名"
@@ -201,7 +201,7 @@ cat /tmp/thumbnail-response.json
 
 サイト全体(Web一覧`/`・PDFビューア`/viewer/*`・`manifest.json`・PDF本体とサムネイル`objects/*`・`/api/*`)にBasic認証が掛かっている(CloudFront Functionで検証)。ブラウザでは初回のみ入力を求められ、以降はブラウザが認証情報を記憶する(ブラウザを閉じるまでなど。詳細は#21のコメント参照)。認証情報はGitHub Secrets(`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`)で管理している。忘れた場合はトラブルシューティングの「Basic認証の資格情報を確認する」を参照。
 
-**PDFのURL(`objects/*`)も認証無しでは開けない**。以前は認証を外していた([#53](https://github.com/ot-nemoto/xxxapp/issues/53))が、PDFビューアを同一ドメインに取り込んだため再び掛けた([docs/pdf-distribution-design.md](docs/pdf-distribution-design.md)セクション11)。PDFのURLを誰かに共有する場合、相手にもBasic認証の資格情報が必要になる。後からアクセスを止めたい場合は、一覧の「削除」(上記「PDFを削除する」)で削除する。削除するとCloudFrontのキャッシュも無効化されるので、通常は数分以内に配信が止まる。
+**PDFのURL(`objects/*`)も認証無しでは開けない**。以前は認証を外していた([#53](https://github.com/ot-nemoto/parchiva/issues/53))が、PDFビューアを同一ドメインに取り込んだため再び掛けた([docs/pdf-distribution-design.md](docs/pdf-distribution-design.md)セクション11)。PDFのURLを誰かに共有する場合、相手にもBasic認証の資格情報が必要になる。後からアクセスを止めたい場合は、一覧の「削除」(上記「PDFを削除する」)で削除する。削除するとCloudFrontのキャッシュも無効化されるので、通常は数分以内に配信が止まる。
 
 ## トラブルシューティング
 

@@ -4,7 +4,7 @@
 
 ## 方針
 
-- [#65](https://github.com/ot-nemoto/xxxapp/issues/65)/[#69](https://github.com/ot-nemoto/xxxapp/issues/69)・[#67](https://github.com/ot-nemoto/xxxapp/issues/67)/[#73](https://github.com/ot-nemoto/xxxapp/issues/73)で実装した「CloudFront OAC経由でLambda Function URLを呼ぶ」パターン([docs/upload-ui-design.md](upload-ui-design.md)・[docs/delete-pdf-design.md](delete-pdf-design.md))をそのまま踏襲する。認証は既存のサイト全体Basic Authのみ
+- [#65](https://github.com/ot-nemoto/parchiva/issues/65)/[#69](https://github.com/ot-nemoto/parchiva/issues/69)・[#67](https://github.com/ot-nemoto/parchiva/issues/67)/[#73](https://github.com/ot-nemoto/parchiva/issues/73)で実装した「CloudFront OAC経由でLambda Function URLを呼ぶ」パターン([docs/upload-ui-design.md](upload-ui-design.md)・[docs/delete-pdf-design.md](delete-pdf-design.md))をそのまま踏襲する。認証は既存のサイト全体Basic Authのみ
 - 更新用のLambdaは専用に新設し、`manifest.json`の読み書きだけができる最小権限にする(S3のPDF本体・CloudFrontには触れない)
 - 更新できる項目はアップロード画面と同じ(タイトル・タグ・説明)。それ以外の属性は更新でも消さない
 
@@ -125,7 +125,7 @@ flowchart LR
 
 - `lambda/update-metadata/handler.ts`に`createHandler(...)`、`index.ts`に配線(`cleanup-pending`・`delete-pdf`と同じ構成)を置き、`handler.test.ts`で以下を偽S3クライアントで検証する: 各項目の置き換え、省略した項目が変わらないこと、空値でキーが削除されること、他の属性(`category`等)が残ること、タグの正規化(空白除去・重複除去)、各バリデーションエラー(400)、404、`pending`の拒否(409)、書き込み競合のリトライ、同時削除(mutate時点でエントリが無い場合)、変更なしのとき書き込みを省略すること、`parseJsonPost`による405/415/400
 - `lambda/common`に切り出した`parseJsonPost`・タイトルの検証のテストを追加する(`delete-pdf`・`issue-upload-url`の既存テストが引き続き通ること)
-- `cdk/test/pdf-archive-stack.test.ts`に、`API_ENDPOINTS`へ`/api/update-metadata`を追加(ビヘイビア・OAC・権限の共通テスト)し、権限の最小性(決定事項7)を追加する。個数を固定で数えているテストは、Function URLが3つ(「both Function URLs keep AWS_IAM auth」。名前も実態に合わせる)・OACが5つ(S3が2つ+Function URLが3つ)になるよう更新する(`API_ENDPOINTS.length`から導くと、次に足すときに直し忘れない)
+- `cdk/test/parchiva-stack.test.ts`に、`API_ENDPOINTS`へ`/api/update-metadata`を追加(ビヘイビア・OAC・権限の共通テスト)し、権限の最小性(決定事項7)を追加する。個数を固定で数えているテストは、Function URLが3つ(「both Function URLs keep AWS_IAM auth」。名前も実態に合わせる)・OACが5つ(S3が2つ+Function URLが3つ)になるよう更新する(`API_ENDPOINTS.length`から導くと、次に足すときに直し忘れない)
 - Web: ローカルで`web/`をモックバックエンドに向けて、編集フォーム・保存・キャンセル・エラー・404を実ブラウザで確認する
 - 実機確認: 1件アップロードして、タイトル・タグ・説明を編集し、①一覧の表示が更新される、②リロードしても保持される(`manifest.json`に反映されている)、③CLIで設定したカテゴリ・公開日が残る、④タグ・説明を空にすると項目が消える、を確認する
 

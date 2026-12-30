@@ -1,5 +1,5 @@
 {
-  "app": "npx ts-node --prefer-ts-exts cdk/bin/pdf-archive.ts",
+  "app": "npx ts-node --prefer-ts-exts cdk/bin/parchiva.ts",
   "watch": {
     "include": ["cdk/**"],
     "exclude": [

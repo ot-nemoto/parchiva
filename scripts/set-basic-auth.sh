@@ -5,7 +5,7 @@
 # triggers a workflow_dispatch run of ci.yml on develop and waits for it.
 set -euo pipefail
 
-REPO="ot-nemoto/xxxapp"
+REPO="ot-nemoto/parchiva"
 WORKFLOW="ci.yml"
 POLL_ATTEMPTS=60
 POLL_INTERVAL_SECONDS=5

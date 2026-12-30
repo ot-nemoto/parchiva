@@ -13,7 +13,7 @@ function handler(event) {
       statusCode: 401,
       statusDescription: "Unauthorized",
       headers: {
-        "www-authenticate": { value: 'Basic realm="pdf-archive"' },
+        "www-authenticate": { value: 'Basic realm="parchiva"' },
       },
     };
   }
