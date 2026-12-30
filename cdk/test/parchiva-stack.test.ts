@@ -57,6 +57,31 @@ test("DataBucket is encrypted, fully blocked from public access, and retained on
   });
 });
 
+test("DataBucket keeps deleted and overwritten objects recoverable for 30 days, then expires them", () => {
+  synthTemplate().hasResourceProperties("AWS::S3::Bucket", {
+    BucketName: Match.stringLikeRegexp("-data-"),
+    VersioningConfiguration: { Status: "Enabled" },
+    LifecycleConfiguration: {
+      Rules: [
+        {
+          Id: "expire-old-versions",
+          Status: "Enabled",
+          NoncurrentVersionExpiration: { NoncurrentDays: 30 },
+          ExpiredObjectDeleteMarker: true,
+        },
+      ],
+    },
+  });
+});
+
+test("CloudFront can't read old DataBucket versions, so a deleted PDF stops being served", () => {
+  const policies = JSON.stringify(
+    synthTemplate().findResources("AWS::S3::BucketPolicy"),
+  );
+  assert.match(policies, /"s3:GetObject"/);
+  assert.doesNotMatch(policies, /s3:GetObjectVersion|"s3:Get\*"/);
+});
+
 test("only DataBucket is retained - WebBucket is safe to auto-delete", () => {
   const template = synthTemplate();
 

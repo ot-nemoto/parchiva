@@ -164,7 +164,7 @@ PDFビューアは[ot-nemoto/pdf-viewer](https://github.com/ot-nemoto/pdf-viewer
 2. CloudFrontのキャッシュ(`objects/*`は365日キャッシュ)を無効化する。通常は数分以内に配信が止まる
 3. `manifest.json`からエントリを削除する
 
-**削除は取り消せない**(S3のバージョニングは有効にしていない)。一覧に表示されるのは`confirmed`のPDFだけで、`confirmed`のPDFしか削除できない。設計の詳細は[docs/delete-pdf-design.md](docs/delete-pdf-design.md)を参照。
+**画面から削除を取り消すことはできない**。30日以内なら、AWS CLIで復元できる(トラブルシューティングの「削除したPDFを元に戻す」参照)。一覧に表示されるのは`confirmed`のPDFだけで、`confirmed`のPDFしか削除できない。設計の詳細は[docs/delete-pdf-design.md](docs/delete-pdf-design.md)を参照。
 
 途中で失敗した場合は、画面に失敗の旨が表示され、そのPDFは一覧に残る。もう一度「削除」を押せば、済んでいるステップも含めて安全にやり直される。
 
@@ -272,6 +272,58 @@ aws s3api put-object --bucket "$DATA_BUCKET" --key manifest.json --body /tmp/man
 
 > [!NOTE]
 > `--if-match`により、他の書き込み(新規アップロード等)と競合した場合は失敗して上書き事故を防ぐ。412エラーで失敗した場合は手順1からやり直す(最新の内容とETagを再取得する)。
+
+### 削除したPDFを元に戻す
+
+データバケットはS3のバージョニングを有効にしているため、削除や上書きから30日以内なら元に戻せる。
+
+**1. 削除前の`manifest.json`を探す**
+
+更新日時の一覧から、削除する直前の版の`VersionId`を選ぶ(日時はUTC)。
+
+```sh
+DATA_BUCKET=$(aws s3api list-buckets --query "Buckets[?starts_with(Name, 'parchiva-data-')].Name" --output text)
+aws s3api list-object-versions --bucket "$DATA_BUCKET" --prefix manifest.json \
+  --query "Versions[].[LastModified,VersionId]" --output text | head -20
+```
+
+**2. 対象のidを確認する**
+
+`<VersionId>`を手順1の値に書き換えて実行する。
+
+```sh
+aws s3api get-object --bucket "$DATA_BUCKET" --key manifest.json --version-id "<VersionId>" /tmp/manifest-old.json > /dev/null
+jq -r '.items[] | "\(.id)\t\(.title)"' /tmp/manifest-old.json
+```
+
+**3. PDFとサムネイルを戻す**
+
+`<対象のid>`を書き換えて実行する。削除の印(削除マーカー)を取り除くと、元のファイルが再び有効になる。
+
+```sh
+ID="<対象のid>"
+for KEY in "objects/$ID.pdf" "objects/$ID-thumb.jpg"; do
+  MARKER=$(aws s3api list-object-versions --bucket "$DATA_BUCKET" --prefix "$KEY" \
+    --query "DeleteMarkers[?IsLatest].VersionId | [0]" --output text)
+  if [ "$MARKER" != "None" ]; then
+    aws s3api delete-object --bucket "$DATA_BUCKET" --key "$KEY" --version-id "$MARKER"
+  fi
+done
+aws s3 ls "s3://$DATA_BUCKET/objects/$ID"  # PDFとサムネイルが表示されればよい
+```
+
+**4. 一覧に戻す**
+
+削除前の情報を、現在の`manifest.json`に書き足す。古い`manifest.json`で丸ごと上書きすると、その後の登録や編集が失われるので注意する。
+
+```sh
+ETAG=$(aws s3api get-object --bucket "$DATA_BUCKET" --key manifest.json /tmp/manifest.json --query ETag --output text)
+jq --arg id "$ID" --slurpfile old /tmp/manifest-old.json '
+  if any(.items[]; .id == $id) then .
+  else .items += [$old[0].items[] | select(.id == $id)] end
+' /tmp/manifest.json > /tmp/manifest-updated.json
+aws s3api put-object --bucket "$DATA_BUCKET" --key manifest.json --body /tmp/manifest-updated.json --content-type application/json --if-match "$ETAG"
+```
 
 ### アップロードしたのに`pending`のまま`confirmed`にならない
 
