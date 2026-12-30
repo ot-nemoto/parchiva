@@ -32,14 +32,14 @@
 
 `cdk deploy`が実際にリソースを作成・変更する権限は、bootstrap時に作られた上記ロール群(特に`deploy-role`・`file-publishing-role`)が既に持っている。GitHub Actions用のIAMロールに`AdministratorAccess`のような広い権限を直接持たせる必要は無く、**「bootstrapロール群への`sts:AssumeRole`のみ」**を許可すれば`cdk deploy`はそれらのロールを自動的に経由して動作する。これにより、GitHub Actions用ロール自体は最小権限(Assume専用)に絞れる。
 
-- 新規IAMロール名(案): `pdf-archive-github-actions-deploy`
+- 新規IAMロール名(案): `parchiva-github-actions-deploy`
 - 信頼ポリシー: Principalを新規作成するOIDCプロバイダに限定し、`Condition`で以下をチェック
   - `token.actions.githubusercontent.com:aud` = `sts.amazonaws.com`
-  - `token.actions.githubusercontent.com:sub` = `repo:ot-nemoto@41175383/xxxapp@1358757701:ref:refs/heads/develop`(`develop`ブランチからのpush・`workflow_dispatch`のみに限定。他ブランチ・PRからは`AssumeRoleWithWebIdentity`自体が拒否される)
-    - リポジトリを`parchiva`へ改名する間は、改名後の`repo:ot-nemoto@41175383/parchiva@1358757701:ref:refs/heads/develop`も併せて許可する(IDは改名しても変わらないが、名前の部分も照合対象のため)。改名完了後に`xxxapp`側を外す
+  - `token.actions.githubusercontent.com:sub` = `repo:ot-nemoto@41175383/parchiva@1358757701:ref:refs/heads/develop`(`develop`ブランチからのpush・`workflow_dispatch`のみに限定。他ブランチ・PRからは`AssumeRoleWithWebIdentity`自体が拒否される)
+    - IDは改名しても変わらないが、名前の部分も照合される。リポジトリを改名するときは、先に新旧両方の名前を許可した状態で`parchiva-cicd-stack`を手動デプロイしておく(`xxxapp`から`parchiva`への改名時に実施)
 
   > [!IMPORTANT]
-  > このリポジトリ/アカウントでは、`sub`クレームに単純な`repo:ot-nemoto/xxxapp:...`ではなく、不変のowner/repo数値ID(`@`付き)が含まれる形式で発行される(リポジトリの改名・移管による信頼関係の乗っ取りを防ぐハードニングと見られる)。実装Issue([#32](https://github.com/ot-nemoto/parchiva/issues/32))の実デプロイで最初にこの形式不一致により`AssumeRoleWithWebIdentity`が`AccessDenied`になり、CloudTrailの実際の失敗イベント(`userIdentity.userName`)を見て発覚した。`gh api repos/ot-nemoto/xxxapp --jq '{owner_id: .owner.id, repo_id: .id}'`でID(`41175383`/`1358757701`)を確認できる。修正後は仮説止まりではなく、`gh workflow run ci.yml --ref develop`で実際に`AssumeRoleWithWebIdentity`が成功し`cdk deploy pdf-archive-stack`が完走すること(`pdf-archive-stack`の`LastUpdatedTime`が実行時刻と一致)まで実環境で確認済み([#34](https://github.com/ot-nemoto/parchiva/pull/34))。
+  > このリポジトリ/アカウントでは、`sub`クレームに単純な`repo:ot-nemoto/parchiva:...`ではなく、不変のowner/repo数値ID(`@`付き)が含まれる形式で発行される(リポジトリの改名・移管による信頼関係の乗っ取りを防ぐハードニングと見られる)。実装Issue([#32](https://github.com/ot-nemoto/parchiva/issues/32))の実デプロイで最初にこの形式不一致により`AssumeRoleWithWebIdentity`が`AccessDenied`になり、CloudTrailの実際の失敗イベント(`userIdentity.userName`)を見て発覚した。`gh api repos/ot-nemoto/parchiva --jq '{owner_id: .owner.id, repo_id: .id}'`でID(`41175383`/`1358757701`)を確認できる。修正後は仮説止まりではなく、`gh workflow run ci.yml --ref develop`で実際に`AssumeRoleWithWebIdentity`が成功し`cdk deploy parchiva-stack`が完走すること(`parchiva-stack`の`LastUpdatedTime`が実行時刻と一致)まで実環境で確認済み([#34](https://github.com/ot-nemoto/parchiva/pull/34))。
 - アタッチするポリシー: `sts:AssumeRole`を以下のARNに対してのみ許可(`ap-northeast-1`のみ。以前は証明書スタック用に`us-east-1`分も許可していたが、[#111](https://github.com/ot-nemoto/parchiva/issues/111)で証明書スタックを廃止したため外した)
   - `arn:aws:iam::{account}:role/cdk-hnb659fds-deploy-role-{account}-*`
   - `arn:aws:iam::{account}:role/cdk-hnb659fds-file-publishing-role-{account}-*`
@@ -47,15 +47,15 @@
 
 ### IaC化
 
-このプロジェクトは全てCDKで管理する方針のため、OIDCプロバイダ・IAMロールも新規スタック`cdk/lib/cicd-stack.ts`として定義する。スタック名は`pdf-archive-cicd-stack`とする(既存の`pdf-archive-stack`と同じ命名規則。OIDCプロバイダ+IAMロールに加えて将来的にActionsまわりのリソースが増える可能性を考え、「GitHub OIDC」のような狭い名前ではなく「CI/CD」を表す汎用的な名前にした)。他のスタック同様、初回のみ運用者が手元で`cdk deploy pdf-archive-cicd-stack`を手動実行して作成する(この初回だけは「デプロイを自動化するためのデプロイ」なので手動が必須。以後の`pdf-archive-stack`の更新はGitHub Actions経由になる)。
+このプロジェクトは全てCDKで管理する方針のため、OIDCプロバイダ・IAMロールも新規スタック`cdk/lib/cicd-stack.ts`として定義する。スタック名は`parchiva-cicd-stack`とする(既存の`parchiva-stack`と同じ命名規則。OIDCプロバイダ+IAMロールに加えて将来的にActionsまわりのリソースが増える可能性を考え、「GitHub OIDC」のような狭い名前ではなく「CI/CD」を表す汎用的な名前にした)。他のスタック同様、初回のみ運用者が手元で`cdk deploy parchiva-cicd-stack`を手動実行して作成する(この初回だけは「デプロイを自動化するためのデプロイ」なので手動が必須。以後の`parchiva-stack`の更新はGitHub Actions経由になる)。
 
 > [!IMPORTANT]
-> [cdk/bin/parchiva.ts](../cdk/bin/parchiva.ts)は`ParchivaStack`を無条件に(対象スタックに関わらず)構築するため、`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`未設定だと`requireEnv`がエラーを出してCDK Appの合成自体が失敗する。`pdf-archive-cicd-stack`自体はBasic認証と無関係だが、`cdk deploy pdf-archive-cicd-stack`を手動実行する際もこの2つの環境変数をexportしておく必要がある(既存の値の復元方法はREADME「Basic認証の資格情報を確認する」参照)。
+> [cdk/bin/parchiva.ts](../cdk/bin/parchiva.ts)は`ParchivaStack`を無条件に(対象スタックに関わらず)構築するため、`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`未設定だと`requireEnv`がエラーを出してCDK Appの合成自体が失敗する。`parchiva-cicd-stack`自体はBasic認証と無関係だが、`cdk deploy parchiva-cicd-stack`を手動実行する際もこの2つの環境変数をexportしておく必要がある(既存の値の復元方法はREADME「Basic認証の資格情報を確認する」参照)。
 
 > [!NOTE]
-> `pdf-archive-cicd-stack`自体は、このワークフローの自動デプロイ対象に含めない(セクション7のデプロイジョブは`pdf-archive-stack`のみを対象とする)。`cicd-stack`はパイプライン自身の権限を定義するスタックであり、パイプライン自身にそのスタックを変更する権限を持たせる(自己改変)のはセキュリティ上避けるべき設計のため。そのため、このスタックを将来変更する場合は、これまでと同様に運用者が手元で`cdk deploy <スタック名>`を手動実行する運用を維持する(以前あった`pdf-archive-certificate-stack`も同じ扱いだったが、[#111](https://github.com/ot-nemoto/parchiva/issues/111)で廃止した)。CIのテストジョブはsynthのみでこれを検知しない(テストが green でもこのスタックの変更が実環境に反映されているとは限らない)ため、その旨をREADMEにも明記する(セクション9参照)。
+> `parchiva-cicd-stack`自体は、このワークフローの自動デプロイ対象に含めない(セクション7のデプロイジョブは`parchiva-stack`のみを対象とする)。`cicd-stack`はパイプライン自身の権限を定義するスタックであり、パイプライン自身にそのスタックを変更する権限を持たせる(自己改変)のはセキュリティ上避けるべき設計のため。そのため、このスタックを将来変更する場合は、これまでと同様に運用者が手元で`cdk deploy <スタック名>`を手動実行する運用を維持する(以前あった`pdf-archive-certificate-stack`も同じ扱いだったが、[#111](https://github.com/ot-nemoto/parchiva/issues/111)で廃止した)。CIのテストジョブはsynthのみでこれを検知しない(テストが green でもこのスタックの変更が実環境に反映されているとは限らない)ため、その旨をREADMEにも明記する(セクション9参照)。
 
-- `OpenIdConnectProvider`(`aws-cdk-lib/aws-iam`)でプロバイダを作成(1つのAWSアカウントに1つで足りる。将来他リポジトリでも使えるが、信頼ポリシーはこのロールではリポジトリ・ブランチで絞る)
+- OIDCプロバイダはこのスタックでは作成せず、既存のものをARNで参照する(`OidcProviderNative.fromOidcProviderArn`)。同じURLのプロバイダはAWSアカウントに1つしか作れず、同じアカウントの他プロジェクトのデプロイロールも使っているため、このスタックの削除に巻き込まれないようにする。当初は旧`pdf-archive-cicd-stack`で作成していた
 - `Role`に上記の信頼ポリシー・ポリシーを設定
 - `CfnOutput`でロールARNを出力(ARN自体は機密情報ではないため、GitHub側ではSecretsではなくRepository variables(`AWS_DEPLOY_ROLE_ARN`)に設定する想定)
 
@@ -116,7 +116,7 @@ permissions:
 # (CloudFormationは2重の cdk deploy を UPDATE_IN_PROGRESS エラーで拒否する
 # だけでキューイングはしてくれないため)。
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || 'cdk-deploy-pdf-archive-stack' }}
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || 'cdk-deploy-parchiva-stack' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -152,7 +152,7 @@ jobs:
           # cdk/lib/config.ts の PRIMARY_REGION と手動で一致させること(YAML側
           # からTSの定数を直接参照する手段は無いため、変更時は両方を更新する)
           aws-region: ap-northeast-1
-      - run: npx cdk deploy pdf-archive-stack --require-approval never
+      - run: npx cdk deploy parchiva-stack --require-approval never
         env:
           BASIC_AUTH_USER: ${{ secrets.BASIC_AUTH_USER }}
           BASIC_AUTH_PASSWORD: ${{ secrets.BASIC_AUTH_PASSWORD }}
@@ -162,7 +162,7 @@ jobs:
 
 | 項目 | 確定値 | 根拠 |
 |---|---|---|
-| 新規スタック名 | `pdf-archive-cicd-stack` | セクション2「IaC化」参照 |
+| 新規スタック名 | `parchiva-cicd-stack` | セクション2「IaC化」参照 |
 | Node.jsバージョン | 24系(`actions/setup-node`に`node-version: 24`) | 実AWS環境で確認したところ、現在デプロイ済みの3つのLambda(`issue-upload-url`/`update-manifest`/`cleanup-pending`)は全て`nodejs24.x`ランタイムで稼働中(`aws lambda get-function-configuration`で確認)。ローカル開発環境も`node --version`で`v24.19.0`と一致しており、CIだけ異なるバージョンにする理由が無い |
 
 `npm ci`は現行の`package-lock.json`と整合していることを確認済み(`npm ci --dry-run`でエラー無し)。
@@ -173,7 +173,7 @@ jobs:
 
 このIssueは設計のみのスコープだが、実装Issueで以下も合わせて更新する必要がある(自動デプロイ導入後もこれらが「手動でexportしてデプロイする」という古い手順のままだと、どちらが正になるドキュメントに混乱を招くため、実装Issueの作業内容にも引き継ぐ):
 
-- [README.md](../README.md)「デプロイする」: 現在は運用者が手動exportして`cdk deploy`する手順のみが書かれている。`pdf-archive-stack`の通常の更新は`develop`へのマージで自動デプロイされる旨に更新し、手動`cdk deploy`は「初回の`pdf-archive-cicd-stack`作成」「`pdf-archive-certificate-stack`(#111で廃止)/`pdf-archive-cicd-stack`自体の変更時」「`workflow_dispatch`が使えない場合の緊急時」に限定する説明に改める
+- [README.md](../README.md)「デプロイする」: 現在は運用者が手動exportして`cdk deploy`する手順のみが書かれている。`parchiva-stack`の通常の更新は`develop`へのマージで自動デプロイされる旨に更新し、手動`cdk deploy`は「初回の`parchiva-cicd-stack`作成」「`pdf-archive-certificate-stack`(#111で廃止)/`parchiva-cicd-stack`自体の変更時」「`workflow_dispatch`が使えない場合の緊急時」に限定する説明に改める
 - [README.md](../README.md)「サイトへのアクセス」: 「認証情報はデプロイ時に指定した...(「デプロイする」参照)」の一文が、Secrets移行後も引き続き正しい説明になるよう見直す(参照先の「デプロイする」自体が変わるため)
 - [cdk/bin/parchiva.ts](../cdk/bin/parchiva.ts)のコメント`// Never committed: set these in the shell before \`cdk deploy\` (see README).`: GitHub Actions経由のデプロイでは人間がシェルでexportするのではなくSecretsから注入される点が伝わるよう更新する
 

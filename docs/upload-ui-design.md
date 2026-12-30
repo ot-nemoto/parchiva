@@ -59,7 +59,7 @@ flowchart LR
 ### 1. issue-upload-urlへの新しい呼び出し経路をどう用意するか
 
 - **案A(採用)**: CloudFrontに`/api/upload-url`ビヘイビアを追加し、既存のBasic Auth Function([parchiva-stack.ts](../cdk/lib/parchiva-stack.ts)の`withBasicAuth`)を付与、オリジンをissue-upload-urlのFunction URLにする
-- 案B: Function URLを直接公開(`pdf-archive-issue-upload-url....lambda-url.ap-northeast-1.on.aws`)し、Lambda内で独自にBasic認証・CORSを実装する
+- 案B: Function URLを直接公開(`parchiva-issue-upload-url....lambda-url.ap-northeast-1.on.aws`)し、Lambda内で独自にBasic認証・CORSを実装する
 - **採用理由**: 案Aはブラウザから見て同一オリジン(当時は`pdf.nemoto.click`。現在はCloudFrontのデフォルトドメイン)へのリクエストになるため、認証機構が既存のCloudFront Function 1箇所に一元化でき、CORS設定も一切不要になる。案Bは別オリジンになるため、Basic認証・CORS双方をLambda内に自前実装する必要があり、認証ロジックが2箇所(CloudFront Function・Lambda)に分散して二重管理になる
 - **実装時の要確認事項**: 既存の`/`・`manifest.json`ビヘイビア([parchiva-stack.ts](../cdk/lib/parchiva-stack.ts))は`allowedMethods`未指定(デフォルトのGET/HEADのみ)なので、`/api/upload-url`ビヘイビアだけは明示的に`AllowedMethods.ALLOW_ALL`等でPOSTを許可する必要がある。指定を忘れると①のPOSTがissue-upload-urlに届く前にCloudFrontに拒否される
 

@@ -137,7 +137,7 @@ Node.jsに実用的な純粋JSのPDFラスタライザは無いため、ネイ�
 - 自動のバックフィル機構(既存エントリを一括で処理するLambda・スケジュール等)は作らない。現時点の登録数は少なく、将来的に増えても単独運用者が把握できる範囲であるため、過剰な作りこみになる
 - `generate-thumbnail`は決定事項2の通りペイロードが`{ "id": "..." }"`だけで完結するため、**`cleanup-pending`と同じ要領で運用者が手動invokeすれば足りる**。README に、`thumbnailKey`を持たない`confirmed`エントリのidを`manifest.json`から一覧して、1件ずつ以下のように呼び出す手順を追記する(実装Issueで対応。`aws lambda invoke`は応答を書き込む出力ファイルパスが必須の位置引数のため、[README.md](../README.md)の他の手動invoke例と同じ形にする):
   ```sh
-  aws lambda invoke --function-name pdf-archive-generate-thumbnail \
+  aws lambda invoke --function-name parchiva-generate-thumbnail \
     --payload '{"id":"<対象のid>"}' /tmp/thumbnail-response.json
   ```
 

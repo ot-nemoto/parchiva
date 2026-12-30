@@ -6,7 +6,7 @@
 # write-only).
 set -euo pipefail
 
-FUNCTION_NAME="pdf-archive-basic-auth"
+FUNCTION_NAME="parchiva-basic-auth"
 
 usage() {
   cat <<'USAGE'

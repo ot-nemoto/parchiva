@@ -730,7 +730,7 @@ test("delete-pdf never references the distribution (that would make the stack ci
   const parameterName =
     deleteFunction.Properties.Environment.Variables
       .DISTRIBUTION_ID_PARAMETER_NAME;
-  assert.equal(parameterName, "/pdf-archive/distribution-id");
+  assert.equal(parameterName, "/parchiva/distribution-id");
   template.hasResourceProperties(
     "AWS::SSM::Parameter",
     Match.objectLike({
@@ -751,7 +751,7 @@ test("delete-pdf never references the distribution (that would make the stack ci
   assert.equal(ssm.length, 1);
   assert.match(
     JSON.stringify(ssm[0].Resource),
-    /parameter\/pdf-archive\/distribution-id/,
+    /parameter\/parchiva\/distribution-id/,
   );
 });
 
@@ -878,7 +878,7 @@ test("generate-thumbnail can read/write objects/* and manifest.json (plus its ow
   const parameterName =
     thumbnailFunction.Properties.Environment.Variables
       .DISTRIBUTION_ID_PARAMETER_NAME;
-  assert.equal(parameterName, "/pdf-archive/distribution-id");
+  assert.equal(parameterName, "/parchiva/distribution-id");
 
   const statements = policyStatements(policy);
   for (const statement of statements) {
@@ -932,7 +932,7 @@ test("generate-thumbnail can read/write objects/* and manifest.json (plus its ow
   assert.equal(ssm.length, 1);
   assert.match(
     JSON.stringify(ssm[0].Resource),
-    /parameter\/pdf-archive\/distribution-id/,
+    /parameter\/parchiva\/distribution-id/,
   );
 });
 
