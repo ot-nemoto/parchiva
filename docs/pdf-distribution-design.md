@@ -183,7 +183,7 @@ Lambda同期呼び出しは6MB、API Gatewayは10MBのペイロード上限が�
 - ドメインはCDKでハードコードせず、`distribution.distributionDomainName`からデプロイ時に解決する
   - Data BucketのCORS(ブラウザからpresigned URLへのPUT用)で許可するオリジンも、これを使う
   - Data BucketはDistributionのオリジンなので、バケットの`cors`プロパティからDistributionを参照すると循環参照になる。そのため、Distribution作成後に`AwsCustomResource`で`s3:PutBucketCors`を呼んで設定する
-- 現在のドメインは`pdf-archive-stack`の出力`DistributionDomainName`で確認できる。`scripts/upload.sh`も、ダウンロードURLの表示にこの値を使う
+- 現在のドメインは`parchiva-stack`の出力`DistributionDomainName`で確認できる。`scripts/upload.sh`も、ダウンロードURLの表示にこの値を使う
 - Distributionを作り直すとドメインが変わり、共有済みのURLは無効になる
 
 ### 独自ドメインからの移行手順(#111、1回限り)
@@ -225,7 +225,7 @@ repo/
 | 項目 | 確定値 |
 |---|---|
 | ドメイン | CloudFrontのデフォルトドメイン(独自ドメインは使わない。セクション6参照) |
-| リソース命名プレフィックス | `pdf-archive`(例: `pdf-archive-data-{account}-{region}`, `pdf-archive-issue-upload-url` のようにバケット名・Lambda関数名などの先頭に付与) |
+| リソース命名プレフィックス | `parchiva`(例: `parchiva-data-{account}-{region}`, `parchiva-issue-upload-url` のようにバケット名・Lambda関数名などの先頭に付与) |
 | 属性(attributes)スキーマ | `category` / `tags` / `description` / `publishedDate`(全て任意項目、`title`のみ必須) |
 
 ## 9. 実装着手時の作業順序

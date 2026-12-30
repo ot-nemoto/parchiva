@@ -9,7 +9,7 @@ import { createHandler } from "./handler";
 
 const ID_A = "a".repeat(32);
 const ID_B = "b".repeat(32);
-const FUNCTION_NAME = "pdf-archive-generate-thumbnail";
+const FUNCTION_NAME = "parchiva-generate-thumbnail";
 
 function makeEntry(
   id: string,

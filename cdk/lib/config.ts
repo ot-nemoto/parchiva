@@ -1,4 +1,4 @@
-export const NAMING_PREFIX = "pdf-archive";
+export const NAMING_PREFIX = "parchiva";
 
 export const PRIMARY_REGION = "ap-northeast-1";
 

@@ -1,4 +1,4 @@
-import { CfnOutput, Duration, Stack, type StackProps } from "aws-cdk-lib";
+import { Aws, CfnOutput, Duration, Stack, type StackProps } from "aws-cdk-lib";
 import {
   Effect,
   OidcProviderNative,
@@ -14,20 +14,14 @@ import { NAMING_PREFIX, PRIMARY_REGION } from "./config";
 // GitHub's OIDC token `sub` claim for this repo/account includes the
 // immutable numeric owner/repo IDs appended via "@" (hardening against a
 // renamed/transferred repo inheriting an old trust relationship), not just
-// "ot-nemoto/xxxapp" as GitHub's own docs examples show. Confirmed by
+// "ot-nemoto/parchiva" as GitHub's own docs examples show. Confirmed by
 // reading the actual rejected AssumeRoleWithWebIdentity call in CloudTrail
 // during the first real deploy attempt, and cross-checked against
-// `gh api repos/ot-nemoto/xxxapp --jq '{owner_id: .owner.id, repo_id: .id}'`
+// `gh api repos/ot-nemoto/parchiva --jq '{owner_id: .owner.id, repo_id: .id}'`
 // (41175383 / 1358757701). The IDs survive a rename, but the names next to
-// them are matched too, so a renamed repo needs its new name listed here.
-//
-// Both names are trusted while the repo is being renamed from xxxapp to
-// parchiva, so deploys keep working on either side of the rename. Drop the
-// xxxapp entry once the rename is done.
-export const GITHUB_REPOS = [
-  "ot-nemoto@41175383/xxxapp@1358757701",
-  "ot-nemoto@41175383/parchiva@1358757701",
-];
+// them are matched too: before renaming the repo, deploy this stack with
+// both the old and new names allowed, or every deploy will be rejected.
+export const GITHUB_REPO = "ot-nemoto@41175383/parchiva@1358757701";
 export const GITHUB_REF = "refs/heads/develop";
 
 // CDK bootstrap's own execution roles already hold the permissions `cdk
@@ -48,10 +42,14 @@ export class CicdStack extends Stack {
     // automated deploy until someone notices and manually restores it.
     super(scope, id, { ...props, terminationProtection: true });
 
-    const provider = new OidcProviderNative(this, "GitHubOidcProvider", {
-      url: "https://token.actions.githubusercontent.com",
-      clientIds: ["sts.amazonaws.com"],
-    });
+    // Referenced, not created: an AWS account can only have one provider per
+    // URL, and other projects' deploy roles in this account trust the same
+    // one, so no single project's stack should be able to delete it.
+    const provider = OidcProviderNative.fromOidcProviderArn(
+      this,
+      "GitHubOidcProvider",
+      `arn:${Aws.PARTITION}:iam::${this.account}:oidc-provider/token.actions.githubusercontent.com`,
+    );
 
     const deployRole = new Role(this, "GitHubActionsDeployRole", {
       roleName: `${NAMING_PREFIX}-github-actions-deploy`,
@@ -63,9 +61,7 @@ export class CicdStack extends Stack {
           "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
         },
         StringLike: {
-          "token.actions.githubusercontent.com:sub": GITHUB_REPOS.map(
-            (repo) => `repo:${repo}:ref:${GITHUB_REF}`,
-          ),
+          "token.actions.githubusercontent.com:sub": `repo:${GITHUB_REPO}:ref:${GITHUB_REF}`,
         },
       }),
       // IAM's own default (1 hour) is what aws-actions/configure-aws-

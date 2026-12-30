@@ -28,16 +28,8 @@ test("cicd stack has termination protection enabled", () => {
   assert.equal(artifact.terminationProtection, true);
 });
 
-test("creates a GitHub OIDC provider for token.actions.githubusercontent.com", () => {
-  const template = synthTemplate();
-
-  template.hasResourceProperties(
-    "AWS::IAM::OIDCProvider",
-    Match.objectLike({
-      Url: "https://token.actions.githubusercontent.com",
-      ClientIdList: ["sts.amazonaws.com"],
-    }),
-  );
+test("does not own the account-wide GitHub OIDC provider, which other projects also use", () => {
+  synthTemplate().resourceCountIs("AWS::IAM::OIDCProvider", 0);
 });
 
 test("the deploy role allows a session longer than IAM's 1-hour default, for a slow deploy", () => {
@@ -46,7 +38,7 @@ test("the deploy role allows a session longer than IAM's 1-hour default, for a s
   template.hasResourceProperties(
     "AWS::IAM::Role",
     Match.objectLike({
-      RoleName: "pdf-archive-github-actions-deploy",
+      RoleName: "parchiva-github-actions-deploy",
       MaxSessionDuration: 7200,
     }),
   );
@@ -58,7 +50,7 @@ test("the deploy role's trust policy is scoped to this repo's develop branch onl
   template.hasResourceProperties(
     "AWS::IAM::Role",
     Match.objectLike({
-      RoleName: "pdf-archive-github-actions-deploy",
+      RoleName: "parchiva-github-actions-deploy",
       AssumeRolePolicyDocument: Match.objectLike({
         Statement: Match.arrayWith([
           Match.objectLike({
@@ -69,10 +61,8 @@ test("the deploy role's trust policy is scoped to this repo's develop branch onl
                 "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
               },
               StringLike: {
-                "token.actions.githubusercontent.com:sub": [
-                  "repo:ot-nemoto@41175383/xxxapp@1358757701:ref:refs/heads/develop",
+                "token.actions.githubusercontent.com:sub":
                   "repo:ot-nemoto@41175383/parchiva@1358757701:ref:refs/heads/develop",
-                ],
               },
             },
           }),

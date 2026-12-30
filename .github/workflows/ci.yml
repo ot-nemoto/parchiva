@@ -24,7 +24,7 @@ permissions:
 # rejects a second concurrent `cdk deploy` with UPDATE_IN_PROGRESS instead of
 # queueing it itself.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || 'cdk-deploy-pdf-archive-stack' }}
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || 'cdk-deploy-parchiva-stack' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -74,7 +74,7 @@ jobs:
           # Must match PRIMARY_REGION in cdk/lib/config.ts - kept in sync by
           # hand, since this YAML has no way to import the TS constant.
           aws-region: ap-northeast-1
-      - run: npx cdk deploy pdf-archive-stack --require-approval never
+      - run: npx cdk deploy parchiva-stack --require-approval never
         env:
           BASIC_AUTH_USER: ${{ secrets.BASIC_AUTH_USER }}
           BASIC_AUTH_PASSWORD: ${{ secrets.BASIC_AUTH_PASSWORD }}

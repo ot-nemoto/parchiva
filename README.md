@@ -5,7 +5,7 @@
 サイトのURLは[https://dpjn2ygf164gq.cloudfront.net/](https://dpjn2ygf164gq.cloudfront.net/)(独自ドメインは使わず、CloudFrontのデフォルトドメインで配信している)。Distributionを作り直すとこのドメインは変わる。このドキュメントではこのURLを「サイト」と呼ぶ。シェルで使う場合は、次のコマンドで最新の値を`SITE_DOMAIN`に入れる。
 
 ```sh
-SITE_DOMAIN=$(aws cloudformation describe-stacks --stack-name pdf-archive-stack \
+SITE_DOMAIN=$(aws cloudformation describe-stacks --stack-name parchiva-stack \
   --query "Stacks[0].Outputs[?OutputKey=='DistributionDomainName'].OutputValue" --output text)
 ```
 
@@ -18,12 +18,12 @@ SITE_DOMAIN=$(aws cloudformation describe-stacks --stack-name pdf-archive-stack 
 
 ## デプロイする
 
-`pdf-archive-stack`(PDF配信本体)の通常の更新は、`develop`ブランチへのマージを契機にGitHub Actions([.github/workflows/ci.yml](.github/workflows/ci.yml))が自動で`cdk deploy`する。手元で手動デプロイする必要は無い。設計の詳細は[docs/cd-design.md](docs/cd-design.md)を参照。
+`parchiva-stack`(PDF配信本体)の通常の更新は、`develop`ブランチへのマージを契機にGitHub Actions([.github/workflows/ci.yml](.github/workflows/ci.yml))が自動で`cdk deploy`する。手元で手動デプロイする必要は無い。設計の詳細は[docs/cd-design.md](docs/cd-design.md)を参照。
 
 手動での`cdk deploy`が必要になるのは以下のケースのみ:
 
-- **初回セットアップ時**: `pdf-archive-cicd-stack`(GitHub Actionsが使うOIDCプロバイダ・IAMロール)自体がまだ存在せず、GitHub Actionsがまだ何もデプロイできない状態のため、最初の1回は必ず手動で`cdk deploy pdf-archive-cicd-stack`を実行し、出力される`DeployRoleArn`をGitHub Repository variable `AWS_DEPLOY_ROLE_ARN`に設定する必要がある
-- `pdf-archive-cicd-stack`自体を(初回セットアップ後に)変更した時(意図的に自動デプロイの対象外にしている。理由は[docs/cd-design.md](docs/cd-design.md)セクション2参照)
+- **初回セットアップ時**: `parchiva-cicd-stack`(GitHub Actionsが使うIAMロール)自体がまだ存在せず、GitHub Actionsがまだ何もデプロイできない状態のため、最初の1回は必ず手動で`cdk deploy parchiva-cicd-stack`を実行し、出力される`DeployRoleArn`をGitHub Repository variable `AWS_DEPLOY_ROLE_ARN`に設定する必要がある。GitHub用のOIDCプロバイダ(`token.actions.githubusercontent.com`)はAWSアカウントで共用するものを参照するだけなので、無い場合は先に作成しておく
+- `parchiva-cicd-stack`自体を(初回セットアップ後に)変更した時(意図的に自動デプロイの対象外にしている。理由は[docs/cd-design.md](docs/cd-design.md)セクション2参照)
 - GitHub Actionsが使えない状況での緊急デプロイ
 
 これらのスタックはBasic認証の資格情報も必要とする(`cdk/bin/parchiva.ts`が対象スタックに関わらず`ParchivaStack`を構築するため)。手動デプロイする場合は、リポジトリには一切コミットせず環境変数で渡す。
@@ -90,7 +90,7 @@ gh workflow run ci.yml --ref develop
 
 ```sh
 aws lambda invoke \
-  --function-name pdf-archive-issue-upload-url \
+  --function-name parchiva-issue-upload-url \
   --cli-binary-format raw-in-base64-out \
   --payload "$(jq -n --arg body '{"title":"タイトル","attributes":{"category":"分類","tags":["タグ1","タグ2"],"description":"説明文","publishedDate":"2026-01-01"}}' '{body: $body, isBase64Encoded: false}')" \
   /tmp/upload-response.json
@@ -179,7 +179,7 @@ PDFをアップロードすると、1ページ目のサムネイル画像(JPEG)�
 **1. サムネイルが無い`confirmed`エントリのidを確認する**
 
 ```sh
-DATA_BUCKET=$(aws s3api list-buckets --query "Buckets[?starts_with(Name, 'pdf-archive-data-')].Name" --output text)
+DATA_BUCKET=$(aws s3api list-buckets --query "Buckets[?starts_with(Name, 'parchiva-data-')].Name" --output text)
 aws s3api get-object --bucket "$DATA_BUCKET" --key manifest.json /tmp/manifest.json >/dev/null
 jq -r '.items[] | select(.status == "confirmed" and (.thumbnailKey | not)) | "\(.id)\t\(.title)"' /tmp/manifest.json
 ```
@@ -187,7 +187,7 @@ jq -r '.items[] | select(.status == "confirmed" and (.thumbnailKey | not)) | "\(
 **2. 1件ずつ手動invokeする**
 
 ```sh
-aws lambda invoke --function-name pdf-archive-generate-thumbnail \
+aws lambda invoke --function-name parchiva-generate-thumbnail \
   --cli-binary-format raw-in-base64-out \
   --payload '{"id":"<対象のid>"}' /tmp/thumbnail-response.json
 cat /tmp/thumbnail-response.json
@@ -214,7 +214,7 @@ presigned URLの有効期限は15分(`expiresIn: 900`)。期限切れ後にPUT�
 S3オブジェクト自体を再アップロードせずにメタデータだけ修正できる:
 
 ```sh
-DATA_BUCKET=$(aws s3api list-buckets --query "Buckets[?starts_with(Name, 'pdf-archive-data-')].Name" --output text)
+DATA_BUCKET=$(aws s3api list-buckets --query "Buckets[?starts_with(Name, 'parchiva-data-')].Name" --output text)
 KEY="objects/a1b2c3....pdf"  # 対象のkey
 
 aws s3api copy-object \
@@ -230,7 +230,7 @@ aws s3api copy-object \
 タイトル・タグ・説明は一覧の「編集」から変更できる(上記「タイトル・タグ・説明を編集する」)。カテゴリ・公開日など画面から変更できない属性の修正や、`manifest.json`自体の手直しは、`manifest.json`を直接編集する。1コマンドにまとめず、ステップごとに分けて実行すること(特に手順2はコマンド中の`<...>`を実際の値に書き換える必要があるため、まとめてコピペすると書き換えを忘れやすい)。
 
 ```sh
-DATA_BUCKET=$(aws s3api list-buckets --query "Buckets[?starts_with(Name, 'pdf-archive-data-')].Name" --output text)
+DATA_BUCKET=$(aws s3api list-buckets --query "Buckets[?starts_with(Name, 'parchiva-data-')].Name" --output text)
 ```
 
 **1. 対象のidを確認する**
@@ -283,11 +283,11 @@ aws s3api put-object --bucket "$DATA_BUCKET" --key manifest.json --body /tmp/man
 
 ```sh
 UPDATE_MANIFEST_DLQ_URL=$(aws cloudformation describe-stack-resources \
-  --stack-name pdf-archive-stack \
+  --stack-name parchiva-stack \
   --query "StackResources[?starts_with(LogicalResourceId, 'UpdateManifestDlq')].PhysicalResourceId" \
   --output text)
 GENERATE_THUMBNAIL_DLQ_URL=$(aws cloudformation describe-stack-resources \
-  --stack-name pdf-archive-stack \
+  --stack-name parchiva-stack \
   --query "StackResources[?starts_with(LogicalResourceId, 'GenerateThumbnailDlq')].PhysicalResourceId" \
   --output text)
 
@@ -306,7 +306,7 @@ aws sqs receive-message --queue-url "$UPDATE_MANIFEST_DLQ_URL" --max-number-of-m
 `update-manifest`が取りこぼした`pending`エントリ(24時間超過)の自己修復・削除は自動実行されないため、必要なときに手動で実行する。
 
 ```sh
-aws lambda invoke --function-name pdf-archive-cleanup-pending /tmp/cleanup-response.json
+aws lambda invoke --function-name parchiva-cleanup-pending /tmp/cleanup-response.json
 cat /tmp/cleanup-response.json
 ```
 
@@ -317,7 +317,7 @@ cat /tmp/cleanup-response.json
 CloudFrontは`Requests`/`4xxErrorRate`等のメトリクスを追加費用なしでCloudWatchに自動送信している。CloudFrontはグローバルサービスのため、メトリクスは常に`us-east-1`リージョンで確認する。
 
 ```sh
-DIST_ID=$(aws ssm get-parameter --name /pdf-archive/distribution-id --query Parameter.Value --output text)
+DIST_ID=$(aws ssm get-parameter --name /parchiva/distribution-id --query Parameter.Value --output text)
 
 aws cloudwatch get-metric-statistics \
   --region us-east-1 \
@@ -355,7 +355,7 @@ eval "$(./scripts/get-basic-auth.sh)"
 手動でやりたい場合は以下と同じ内容。
 
 ```sh
-aws cloudfront get-function --name pdf-archive-basic-auth --stage LIVE /tmp/basic-auth-function.js > /dev/null
+aws cloudfront get-function --name parchiva-basic-auth --stage LIVE /tmp/basic-auth-function.js > /dev/null
 grep -o 'expectedCredentials = "[^"]*"' /tmp/basic-auth-function.js
 ```
 
