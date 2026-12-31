@@ -22,7 +22,7 @@ SITE_DOMAIN=$(aws cloudformation describe-stacks --stack-name parchiva-stack \
 
 手動での`cdk deploy`が必要になるのは以下のケースのみ:
 
-- **初回セットアップ時**: `parchiva-cicd-stack`(GitHub Actionsが使うIAMロール)自体がまだ存在せず、GitHub Actionsがまだ何もデプロイできない状態のため、最初の1回は必ず手動で`cdk deploy parchiva-cicd-stack`を実行し、出力される`DeployRoleArn`をGitHub Repository variable `AWS_DEPLOY_ROLE_ARN`に設定する必要がある。GitHub用のOIDCプロバイダ(`token.actions.githubusercontent.com`)はAWSアカウントで共用するものを参照するだけなので、無い場合は先に作成しておく
+- **初回セットアップ時**: `parchiva-cicd-stack`(GitHub Actionsが使うIAMロール)自体がまだ存在せず、GitHub Actionsがまだ何もデプロイできない状態のため、最初の1回は必ず手動で`cdk deploy parchiva-cicd-stack`を実行し、出力される`DeployRoleArn`をGitHubのSecret `AWS_DEPLOY_ROLE_ARN`に設定する必要がある。GitHub用のOIDCプロバイダ(`token.actions.githubusercontent.com`)はAWSアカウントで共用するものを参照するだけなので、無い場合は先に作成しておく
 - `parchiva-cicd-stack`自体を(初回セットアップ後に)変更した時(意図的に自動デプロイの対象外にしている。理由は[docs/cd-design.md](docs/cd-design.md)セクション2参照)
 - GitHub Actionsが使えない状況での緊急デプロイ
 

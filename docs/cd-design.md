@@ -60,7 +60,7 @@
 
 - OIDCプロバイダはこのスタックでは作成せず、既存のものをARNで参照する(`OidcProviderNative.fromOidcProviderArn`)。同じURLのプロバイダはAWSアカウントに1つしか作れず、同じアカウントの他プロジェクトのデプロイロールも使っているため、このスタックの削除に巻き込まれないようにする。当初は旧`pdf-archive-cicd-stack`で作成していた
 - `Role`に上記の信頼ポリシー・ポリシーを設定
-- `CfnOutput`でロールARNを出力(ARN自体は機密情報ではないため、GitHub側ではSecretsではなくRepository variables(`AWS_DEPLOY_ROLE_ARN`)に設定する想定)
+- `CfnOutput`でロールARNを出力し、GitHubのSecret `AWS_DEPLOY_ROLE_ARN`に設定する。認証情報ではないがAWSのアカウントIDを含み、Repository variablesの値は実行ログにそのまま出るため、自動で伏せられるSecretsを使う
 
 ## 3. Basic認証の資格情報の移行
 
@@ -156,11 +156,15 @@ jobs:
       - run: npm ci
       - uses: aws-actions/configure-aws-credentials@<コミットのSHA>   # 外部のアクションはSHAで固定する
         with:
-          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          mask-aws-account-id: true   # この後のログで、AWSのアカウントIDを伏せる
           # cdk/lib/config.ts の PRIMARY_REGION と手動で一致させること(YAML側
           # からTSの定数を直接参照する手段は無いため、変更時は両方を更新する)
           aws-region: ap-northeast-1
-      - run: npx cdk deploy parchiva-stack --require-approval never
+      # ログにサイトのドメインを出さない。shell: bash でpipefailが有効になり、
+      # デプロイの失敗はこれまでどおりジョブの失敗になる
+      - run: npx cdk deploy parchiva-stack --require-approval never 2>&1 | sed -uE 's/[a-z0-9]+\.cloudfront\.net/***.cloudfront.net/g'
+        shell: bash
         env:
           BASIC_AUTH_USER: ${{ secrets.BASIC_AUTH_USER }}
           BASIC_AUTH_PASSWORD: ${{ secrets.BASIC_AUTH_PASSWORD }}
