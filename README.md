@@ -205,7 +205,16 @@ cat /tmp/thumbnail-response.json
 
 ## 開発の進め方
 
-変更は、GitHubのIssueから始めて`develop`宛てのPRで取り込む。Claude Codeが従う開発ルールは[.claude/](.claude/)にあり、このリポジトリだけの決まりは[.claude/CLAUDE.md](.claude/CLAUDE.md)に書く。Issue・PRのコメントに`@claude`と書くと、GitHub Actions([.github/workflows/claude.yml](.github/workflows/claude.yml))の中でClaudeが作業する。動かせるのはリポジトリの持ち主だけで、AWSの認証は渡さない。
+変更は、GitHubのIssueから始めて`develop`宛てのPRで取り込む。Claude Codeが従う開発ルールは[.claude/](.claude/)にあり、このリポジトリだけの決まりは[.claude/CLAUDE.md](.claude/CLAUDE.md)に書く。Issue・PRのコメントからClaudeに作業を頼むこともできる(下記「コメントからClaudeに頼む」)。
+
+## コメントからClaudeに頼む
+
+Issue・PRのコメントに`@claude`と書くと、GitHub Actions([.github/workflows/claude.yml](.github/workflows/claude.yml))の中でClaudeが作業する。AWSの認証は渡さないので、デプロイはしない。
+
+- **頼み方**: Issueに作業の内容を書き、コメントで`@claude この Issue を進めて`と頼む。Claudeは調査結果と方針をコメントして止まる(コードはまだ変えない)。方針でよければ`@claude 承認。進めて`とコメントすると、PRの作成・レビューと対応・CIの確認まで進み、最後に結果をまとめてコメントする。マージは人が行う(結果のまとめが付くまではマージしない)。
+- **PRができたあとの直し**: そのPRのコメントで`@claude`を付けて頼む。依頼はリポジトリ全体で1つずつ順に動き、前の依頼の途中で同じPRに次を頼むとエラーで止まることがあるので、前の依頼が終わってから、1回のコメントにまとめて頼む。
+- **動かせる人**: リポジトリの持ち主だけ(ほかの人のコメントでは動かない)。`@claude`の前後には半角の空白を入れる(ないと`Check the mention`のステップがエラーになる)。
+- **動かないとき**: [Actionsの画面(claude.yml)](https://github.com/ot-nemoto/parchiva/actions/workflows/claude.yml)で、コメントを書いた時刻の実行を見る。Claude自身のコメントでも灰色(Skipped)の実行が増えるので、赤・黄・緑の実行を先に見る。トークンの期限が切れていたら(赤の実行で、上の空白や同時の依頼が原因でないとき)、Claude Codeの入ったターミナルで`claude setup-token`を実行して新しいトークンを作り、リポジトリのSettings → Secrets and variables → Actionsで`CLAUDE_CODE_OAUTH_TOKEN`を更新する。トークンの値はチャット・Issueに貼らない。
 
 ## トラブルシューティング
 
