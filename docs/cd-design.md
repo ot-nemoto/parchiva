@@ -61,13 +61,13 @@
 
 - OIDCプロバイダはこのスタックでは作成せず、既存のものをARNで参照する(`OidcProviderNative.fromOidcProviderArn`)。同じURLのプロバイダはAWSアカウントに1つしか作れず、同じアカウントの他プロジェクトのデプロイロールも使っているため、このスタックの削除に巻き込まれないようにする。当初は旧`pdf-archive-cicd-stack`で作成していた
 - `Role`に上記の信頼ポリシー・ポリシーを設定
-- `CfnOutput`でロールARNを出力し、GitHubのSecret `AWS_DEPLOY_ROLE_ARN`に設定する。認証情報ではないがAWSのアカウントIDを含み、Repository variablesの値は実行ログにそのまま出るため、自動で伏せられるSecretsを使う
+- `CfnOutput`でロールARNを出力し、GitHubのEnvironment `develop`のSecret `AWS_DEPLOY_ROLE_ARN`に設定する。認証情報ではないがAWSのアカウントIDを含み、Repository variablesの値は実行ログにそのまま出るため、自動で伏せられるSecretsを使う
 
 ## 3. Basic認証の資格情報の移行
 
-現在README「デプロイする」で運用者が手動exportしている`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`を、GitHub Encrypted Secretsに移す。
+現在README「デプロイする」で運用者が手動exportしている`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`を、GitHub Encrypted Secrets(Environment `develop`のSecrets)に移す。
 
-- 既存の値は、README「Basic認証の資格情報を確認する」の手順(デプロイ済みCloudFront Functionからbase64値を復元)で取得し、`gh secret set BASIC_AUTH_USER`/`gh secret set BASIC_AUTH_PASSWORD`で登録する(1回だけの手動作業)
+- 既存の値は、README「Basic認証の資格情報を確認する」の手順(デプロイ済みCloudFront Functionからbase64値を復元)で取得し、`gh secret set BASIC_AUTH_USER --env develop`/`gh secret set BASIC_AUTH_PASSWORD --env develop`で登録する(1回だけの手動作業)
 - 以後、資格情報を変更したい場合はGitHub Secretsを更新して`workflow_dispatch`で再デプロイする(README側の手順更新はセクション9参照)
 
 ## 4. テストゲート
@@ -145,6 +145,7 @@ jobs:
     needs: test
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
+    environment: develop   # このジョブのSecretsを持つ。OIDCのsubにも入る(セクション2)
     permissions:
       id-token: write   # OIDC用。deployジョブだけに付与し、test(PR含む)には渡さない
       contents: read

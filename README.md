@@ -22,7 +22,7 @@ SITE_DOMAIN=$(aws cloudformation describe-stacks --stack-name parchiva-stack \
 
 手動での`cdk deploy`が必要になるのは以下のケースのみ:
 
-- **初回セットアップ時**: `parchiva-cicd-stack`(GitHub Actionsが使うIAMロール)自体がまだ存在せず、GitHub Actionsがまだ何もデプロイできない状態のため、最初の1回は必ず手動で`cdk deploy parchiva-cicd-stack`を実行し、出力される`DeployRoleArn`をGitHubのSecret `AWS_DEPLOY_ROLE_ARN`に設定する必要がある。GitHub用のOIDCプロバイダ(`token.actions.githubusercontent.com`)はAWSアカウントで共用するものを参照するだけなので、無い場合は先に作成しておく
+- **初回セットアップ時**: `parchiva-cicd-stack`(GitHub Actionsが使うIAMロール)自体がまだ存在せず、GitHub Actionsがまだ何もデプロイできない状態のため、最初の1回は必ず手動で`cdk deploy parchiva-cicd-stack`を実行し、出力される`DeployRoleArn`をGitHubのEnvironment `develop`のSecret `AWS_DEPLOY_ROLE_ARN`に設定する必要がある(Environmentを使えるブランチは`develop`だけに絞る)。GitHub用のOIDCプロバイダ(`token.actions.githubusercontent.com`)はAWSアカウントで共用するものを参照するだけなので、無い場合は先に作成しておく
 - `parchiva-cicd-stack`自体を(初回セットアップ後に)変更した時(意図的に自動デプロイの対象外にしている。理由は[docs/cd-design.md](docs/cd-design.md)セクション2参照)
 - GitHub Actionsが使えない状況での緊急デプロイ
 
@@ -40,7 +40,7 @@ npx cdk deploy <スタック名>
 
 環境変数が未設定の場合、またはPDFビューアが未ビルド(`web/viewer/index.html`が無い)の場合、`cdk synth`/`cdk deploy`はエラーで停止する。
 
-Basic認証の資格情報を変更したい場合は`scripts/set-basic-auth.sh`で更新+再デプロイまで1コマンドで実行できる(GitHub Secretsの更新→`workflow_dispatch`トリガー→完了まで待機、を行う)。
+Basic認証の資格情報を変更したい場合は`scripts/set-basic-auth.sh`で更新+再デプロイまで1コマンドで実行できる(GitHubのEnvironment `develop`のSecretsの更新→`workflow_dispatch`トリガー→完了まで待機、を行う)。
 
 ```sh
 ./scripts/set-basic-auth.sh "新しいユーザー名" "新しいパスワード"
@@ -49,8 +49,8 @@ Basic認証の資格情報を変更したい場合は`scripts/set-basic-auth.sh`
 再デプロイが完了すると古い資格情報は即座に無効になる(ブラウザで再度ログインが必要)。手動でやりたい場合は以下と同じ内容。
 
 ```sh
-gh secret set BASIC_AUTH_USER --body "新しいユーザー名"
-gh secret set BASIC_AUTH_PASSWORD --body "新しいパスワード"
+gh secret set BASIC_AUTH_USER --env develop --body "新しいユーザー名"
+gh secret set BASIC_AUTH_PASSWORD --env develop --body "新しいパスワード"
 gh workflow run ci.yml --ref develop
 ```
 

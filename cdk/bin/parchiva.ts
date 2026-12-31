@@ -12,7 +12,7 @@ new ParchivaStack(app, `${NAMING_PREFIX}-stack`, {
   env: { account, region: PRIMARY_REGION },
   // Never committed: set these in the shell before running `cdk deploy`
   // yourself (see README). GitHub Actions instead injects these from
-  // repository Secrets - see docs/cd-design.md.
+  // the "develop" Environment's secrets - see docs/cd-design.md.
   basicAuthUsername: requireEnv("BASIC_AUTH_USER"),
   basicAuthPassword: requireEnv("BASIC_AUTH_PASSWORD"),
 });
