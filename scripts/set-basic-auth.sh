@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Updates the Basic Auth credentials and redeploys via the normal GitHub
 # Actions pipeline (see README "デプロイする"). Does not run `cdk deploy`
-# locally - it updates the GitHub Secrets the deploy job reads, then
+# locally - it updates the secrets the deploy job reads (in the GitHub
+# Environment "develop", not the repository-level ones), then
 # triggers a workflow_dispatch run of ci.yml on develop and waits for it.
 set -euo pipefail
 
 REPO="ot-nemoto/parchiva"
 WORKFLOW="ci.yml"
+ENVIRONMENT="develop"
 POLL_ATTEMPTS=60
 POLL_INTERVAL_SECONDS=5
 
@@ -15,7 +17,7 @@ usage() {
 使い方:
   scripts/set-basic-auth.sh <新ユーザー名> <新パスワード>
 
-Basic認証の資格情報をGitHub Secretsに設定し、GitHub Actions経由で再デプロイする。
+Basic認証の資格情報をGitHubのEnvironment「develop」のSecretsに設定し、GitHub Actions経由で再デプロイする。
 完了(またはタイムアウト)まで実行結果を待って表示する。
 
 再デプロイ完了後、古い資格情報は無効になる(ブラウザで再度ログインが必要)。
@@ -53,10 +55,10 @@ case "$new_user" in
 esac
 
 echo "GitHub Secretsを更新しています..."
-if ! gh secret set BASIC_AUTH_USER --repo "$REPO" --body "$new_user"; then
+if ! gh secret set BASIC_AUTH_USER --repo "$REPO" --env "$ENVIRONMENT" --body "$new_user"; then
   fail "BASIC_AUTH_USER の設定に失敗しました" 2
 fi
-if ! gh secret set BASIC_AUTH_PASSWORD --repo "$REPO" --body "$new_password"; then
+if ! gh secret set BASIC_AUTH_PASSWORD --repo "$REPO" --env "$ENVIRONMENT" --body "$new_password"; then
   fail "BASIC_AUTH_PASSWORD の設定に失敗しました" 2
 fi
 
