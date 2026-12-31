@@ -418,7 +418,9 @@ export class ParchivaStack extends Stack {
       // The lowest plan with passwordless login.
       featurePlan: FeaturePlan.ESSENTIALS,
       selfSignUpEnabled: false,
-      signInAliases: { email: true },
+      // The address is the username itself, not an alias for a generated one:
+      // answering a login challenge takes the username, not an alias.
+      signInAliases: { username: true },
       // `password` can't be left out here, but the administrator is created
       // without one, so only the emailed code works.
       signInPolicy: {

@@ -208,7 +208,7 @@ cat /tmp/thumbnail-response.json
 
 ログインできるのは、GitHubのEnvironment `develop`のSecret `ADMIN_EMAIL`に設定した管理者だけ。変えるときは、新しいアドレスをAmazon SES(ap-northeast-1)で確認済みにしてからSecretを更新し、再デプロイする。前の管理者のログインは無効になる。
 
-メールでのログインへの切り替え([#170](https://github.com/ot-nemoto/parchiva/issues/170))が済むまでは、Basic認証でも入れる。`/basic-login`を開いて、ユーザー名とパスワードを入れる。忘れた場合はトラブルシューティングの「Basic認証の資格情報を確認する」を参照。
+メールでのログインへの切り替え([#170](https://github.com/ot-nemoto/parchiva/issues/170))が済むまでは、Basic認証でも入れる。`/basic-login`を開いて、ユーザー名とパスワードを入れる。この方法で入ったときは、ブラウザが資格情報を覚えているため「ログアウト」を押しても入れるままになる。ログアウトするには、ブラウザをすべて閉じる。忘れた場合はトラブルシューティングの「Basic認証の資格情報を確認する」を参照。
 
 **PDFのURL(`objects/*`)も認証無しでは開けない**。以前は認証を外していた([#53](https://github.com/ot-nemoto/parchiva/issues/53))が、PDFビューアを同一ドメインに取り込んだため再び掛けた([docs/pdf-distribution-design.md](docs/pdf-distribution-design.md)セクション11)。PDFのURLを誰かに共有する場合、相手もログインできる必要がある。後からアクセスを止めたい場合は、一覧の「削除」(上記「PDFを削除する」)で削除する。削除するとCloudFrontのキャッシュも無効化されるので、通常は数分以内に配信が止まる。
 

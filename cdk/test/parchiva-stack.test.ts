@@ -416,6 +416,9 @@ test("only the administrator can log in: no self sign-up, no password, one user"
   template.hasResourceProperties("AWS::Cognito::UserPool", {
     AdminCreateUserConfig: { AllowAdminCreateUserOnly: true },
     UserPoolTier: "ESSENTIALS",
+    // lambda/auth passes the address as the username, so it must be one.
+    UsernameAttributes: Match.absent(),
+    AliasAttributes: Match.absent(),
     Policies: {
       SignInPolicy: {
         AllowedFirstAuthFactors: Match.arrayWith(["EMAIL_OTP"]),
