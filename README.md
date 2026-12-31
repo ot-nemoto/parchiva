@@ -203,6 +203,10 @@ cat /tmp/thumbnail-response.json
 
 **PDFのURL(`objects/*`)も認証無しでは開けない**。以前は認証を外していた([#53](https://github.com/ot-nemoto/parchiva/issues/53))が、PDFビューアを同一ドメインに取り込んだため再び掛けた([docs/pdf-distribution-design.md](docs/pdf-distribution-design.md)セクション11)。PDFのURLを誰かに共有する場合、相手にもBasic認証の資格情報が必要になる。後からアクセスを止めたい場合は、一覧の「削除」(上記「PDFを削除する」)で削除する。削除するとCloudFrontのキャッシュも無効化されるので、通常は数分以内に配信が止まる。
 
+## 開発の進め方
+
+変更は、GitHubのIssueから始めて`develop`宛てのPRで取り込む。Claude Codeが従う開発ルールは[.claude/](.claude/)にあり、このリポジトリだけの決まりは[.claude/CLAUDE.md](.claude/CLAUDE.md)に書く。Issue・PRのコメントに`@claude`と書くと、GitHub Actions([.github/workflows/claude.yml](.github/workflows/claude.yml))の中でClaudeが作業する。動かせるのはリポジトリの持ち主だけで、AWSの認証は渡さない。
+
 ## トラブルシューティング
 
 ### presigned URLの有効期限が切れた
