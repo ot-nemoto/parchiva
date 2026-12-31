@@ -38,7 +38,7 @@ const ASSUMABLE_BOOTSTRAP_ROLES = [
 export class CicdStack extends Stack {
   constructor(scope: Construct, id: string, props?: StackProps) {
     // Nothing in CloudFormation cross-references this stack (the deploy
-    // role's ARN is copied out-of-band into a GitHub repo variable, not an
+    // role's ARN is copied out-of-band into a GitHub repo secret, not an
     // Fn::ImportValue), so an accidental `cdk destroy`/wrong-stack deploy
     // would otherwise delete it silently - breaking every subsequent
     // automated deploy until someone notices and manually restores it.
@@ -92,7 +92,7 @@ export class CicdStack extends Stack {
     new CfnOutput(this, "DeployRoleArn", {
       value: deployRole.roleArn,
       description:
-        "Set this as the AWS_DEPLOY_ROLE_ARN repository variable in GitHub Actions",
+        "Set this as the AWS_DEPLOY_ROLE_ARN repository secret in GitHub Actions",
     });
   }
 }
