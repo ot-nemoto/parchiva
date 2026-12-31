@@ -15,6 +15,7 @@ new ParchivaStack(app, `${NAMING_PREFIX}-stack`, {
   // the "develop" Environment's secrets - see docs/cd-design.md.
   basicAuthUsername: requireEnv("BASIC_AUTH_USER"),
   basicAuthPassword: requireEnv("BASIC_AUTH_PASSWORD"),
+  adminEmail: requireEnv("ADMIN_EMAIL"),
 });
 
 // Deliberately excluded from GitHub Actions' automated deploy (see

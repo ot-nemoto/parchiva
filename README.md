@@ -26,11 +26,12 @@ SITE_DOMAIN=$(aws cloudformation describe-stacks --stack-name parchiva-stack \
 - `parchiva-cicd-stack`自体を(初回セットアップ後に)変更した時(意図的に自動デプロイの対象外にしている。理由は[docs/cd-design.md](docs/cd-design.md)セクション2参照)
 - GitHub Actionsが使えない状況での緊急デプロイ
 
-これらのスタックはBasic認証の資格情報も必要とする(`cdk/bin/parchiva.ts`が対象スタックに関わらず`ParchivaStack`を構築するため)。手動デプロイする場合は、リポジトリには一切コミットせず環境変数で渡す。
+これらのスタックはBasic認証の資格情報と管理者のメールアドレスも必要とする(`cdk/bin/parchiva.ts`が対象スタックに関わらず`ParchivaStack`を構築するため)。手動デプロイする場合は、リポジトリには一切コミットせず環境変数で渡す。
 
 ```sh
 export BASIC_AUTH_USER="任意のユーザー名"
 export BASIC_AUTH_PASSWORD="任意のパスワード"
+export ADMIN_EMAIL="ログインできるメールアドレス"   # Amazon SES(ap-northeast-1)で確認済みのもの
 
 npm ci --prefix viewer   # 初回のみ
 npm run build:viewer     # PDFビューア(viewer/)を web/viewer/ にビルドする
@@ -58,7 +59,7 @@ gh workflow run ci.yml --ref develop
 
 ### Web UIから
 
-サイトの`/upload.html`からアップロードできる(サイト全体と同じBasic認証で保護されている)。ファイル・タイトルを入力して「アップロード」を押すだけで、presigned URL発行→アップロード→反映確認までブラウザ側で行う。
+サイトの`/upload.html`からアップロードできる(サイト全体と同じくログインが必要)。ファイル・タイトルを入力して「アップロード」を押すだけで、presigned URL発行→アップロード→反映確認までブラウザ側で行う。
 
 カテゴリ・公開日は現時点でWeb UIには無い(タグ・説明のみ)。設定したい場合は後述のCLIか、「登録済みのタイトル・属性を修正したい」の手動編集を使う。設計の詳細は[docs/upload-ui-design.md](docs/upload-ui-design.md)を参照。
 
@@ -126,7 +127,7 @@ curl -sS -T ./document.pdf -H "Content-Type: application/pdf" "$UPLOAD_URL"
 
 `update-manifest` LambdaがS3イベントを契機に自動で`pending` → `confirmed`に更新する(通常は数秒以内)。
 
-サイト全体にBasic認証を掛けているため(下記「サイトへのアクセス」参照)、`curl`には`-u`で認証情報を渡す。
+サイト全体にログインが必要なため(下記「サイトへのアクセス」参照。Basic認証はメールでのログインへの切り替えが済むまで使える)、`curl`には`-u`で認証情報を渡す。
 
 > [!NOTE]
 > `$BASIC_AUTH_USER`/`$BASIC_AUTH_PASSWORD`はこのシェルで自分でexportする必要がある環境変数(GitHub Actionsの自動デプロイ導入後は、通常のデプロイ作業で毎回exportするわけではなくなったため、忘れていても不自然ではない)。値を忘れた場合は下記「Basic認証の資格情報を確認する」を参照。
@@ -199,9 +200,17 @@ cat /tmp/thumbnail-response.json
 
 ## サイトへのアクセス
 
-サイト全体(Web一覧`/`・PDFビューア`/viewer/*`・`manifest.json`・PDF本体とサムネイル`objects/*`・`/api/*`)にBasic認証が掛かっている(CloudFront Functionで検証)。ブラウザでは初回のみ入力を求められ、以降はブラウザが認証情報を記憶する(ブラウザを閉じるまでなど。詳細は#21のコメント参照)。認証情報はGitHub Secrets(`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`)で管理している。忘れた場合はトラブルシューティングの「Basic認証の資格情報を確認する」を参照。
+サイト全体(Web一覧`/`・PDFビューア`/viewer/*`・`manifest.json`・PDF本体とサムネイル`objects/*`・`/api/*`)にログインが必要(CloudFront Functionで検証)。設計は[docs/login-design.md](docs/login-design.md)を参照。
 
-**PDFのURL(`objects/*`)も認証無しでは開けない**。以前は認証を外していた([#53](https://github.com/ot-nemoto/parchiva/issues/53))が、PDFビューアを同一ドメインに取り込んだため再び掛けた([docs/pdf-distribution-design.md](docs/pdf-distribution-design.md)セクション11)。PDFのURLを誰かに共有する場合、相手にもBasic認証の資格情報が必要になる。後からアクセスを止めたい場合は、一覧の「削除」(上記「PDFを削除する」)で削除する。削除するとCloudFrontのキャッシュも無効化されるので、通常は数分以内に配信が止まる。
+1. サイトを開くと、ログイン画面に移る
+2. 管理者のメールアドレスを入れて「確認コードを送る」を押す
+3. メールで届いたコードを入れて「ログイン」を押す。そのブラウザでは30日間ログインしたままになる
+
+ログインできるのは、GitHubのEnvironment `develop`のSecret `ADMIN_EMAIL`に設定した管理者だけ。変えるときは、新しいアドレスをAmazon SES(ap-northeast-1)で確認済みにしてからSecretを更新し、再デプロイする。前の管理者のログインは無効になる。
+
+メールでのログインへの切り替え([#170](https://github.com/ot-nemoto/parchiva/issues/170))が済むまでは、Basic認証でも入れる。`/basic-login`を開いて、ユーザー名とパスワードを入れる。忘れた場合はトラブルシューティングの「Basic認証の資格情報を確認する」を参照。
+
+**PDFのURL(`objects/*`)も認証無しでは開けない**。以前は認証を外していた([#53](https://github.com/ot-nemoto/parchiva/issues/53))が、PDFビューアを同一ドメインに取り込んだため再び掛けた([docs/pdf-distribution-design.md](docs/pdf-distribution-design.md)セクション11)。PDFのURLを誰かに共有する場合、相手もログインできる必要がある。後からアクセスを止めたい場合は、一覧の「削除」(上記「PDFを削除する」)で削除する。削除するとCloudFrontのキャッシュも無効化されるので、通常は数分以内に配信が止まる。
 
 ## 開発の進め方
 
@@ -396,7 +405,7 @@ aws cloudwatch get-metric-statistics \
   --statistics Sum
 ```
 
-`--metric-name`は`4xxErrorRate`(Basic認証失敗の割合の目安)や`BytesDownloaded`にも変更できる。`--period`(秒)を大きくするほど長期間を遡れるが、これはCloudWatch共通の仕様で粒度ごとに保持期間の上限が決まっている。
+`--metric-name`は`4xxErrorRate`(未ログインの割合の目安)や`BytesDownloaded`にも変更できる。`--period`(秒)を大きくするほど長期間を遡れるが、これはCloudWatch共通の仕様で粒度ごとに保持期間の上限が決まっている。
 
 | `--period` | 粒度 | 保持期間 |
 |---|---|---|
@@ -421,7 +430,7 @@ eval "$(./scripts/get-basic-auth.sh)"
 手動でやりたい場合は以下と同じ内容。
 
 ```sh
-aws cloudfront get-function --name parchiva-basic-auth --stage LIVE /tmp/basic-auth-function.js > /dev/null
+aws cloudfront get-function --name parchiva-viewer-auth --stage LIVE /tmp/basic-auth-function.js > /dev/null
 grep -o 'expectedCredentials = "[^"]*"' /tmp/basic-auth-function.js
 ```
 

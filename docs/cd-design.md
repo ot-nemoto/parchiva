@@ -54,7 +54,7 @@
 このプロジェクトは全てCDKで管理する方針のため、OIDCプロバイダ・IAMロールも新規スタック`cdk/lib/cicd-stack.ts`として定義する。スタック名は`parchiva-cicd-stack`とする(既存の`parchiva-stack`と同じ命名規則。OIDCプロバイダ+IAMロールに加えて将来的にActionsまわりのリソースが増える可能性を考え、「GitHub OIDC」のような狭い名前ではなく「CI/CD」を表す汎用的な名前にした)。他のスタック同様、初回のみ運用者が手元で`cdk deploy parchiva-cicd-stack`を手動実行して作成する(この初回だけは「デプロイを自動化するためのデプロイ」なので手動が必須。以後の`parchiva-stack`の更新はGitHub Actions経由になる)。
 
 > [!IMPORTANT]
-> [cdk/bin/parchiva.ts](../cdk/bin/parchiva.ts)は`ParchivaStack`を無条件に(対象スタックに関わらず)構築するため、`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`未設定だと`requireEnv`がエラーを出してCDK Appの合成自体が失敗する。`parchiva-cicd-stack`自体はBasic認証と無関係だが、`cdk deploy parchiva-cicd-stack`を手動実行する際もこの2つの環境変数をexportしておく必要がある(既存の値の復元方法はREADME「Basic認証の資格情報を確認する」参照)。
+> [cdk/bin/parchiva.ts](../cdk/bin/parchiva.ts)は`ParchivaStack`を無条件に(対象スタックに関わらず)構築するため、`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`/`ADMIN_EMAIL`未設定だと`requireEnv`がエラーを出してCDK Appの合成自体が失敗する。`parchiva-cicd-stack`自体はBasic認証と無関係だが、`cdk deploy parchiva-cicd-stack`を手動実行する際もこの3つの環境変数をexportしておく必要がある(既存の値の復元方法はREADME「Basic認証の資格情報を確認する」参照)。
 
 > [!NOTE]
 > `parchiva-cicd-stack`自体は、このワークフローの自動デプロイ対象に含めない(セクション7のデプロイジョブは`parchiva-stack`のみを対象とする)。`cicd-stack`はパイプライン自身の権限を定義するスタックであり、パイプライン自身にそのスタックを変更する権限を持たせる(自己改変)のはセキュリティ上避けるべき設計のため。そのため、このスタックを将来変更する場合は、これまでと同様に運用者が手元で`cdk deploy <スタック名>`を手動実行する運用を維持する(以前あった`pdf-archive-certificate-stack`も同じ扱いだったが、[#111](https://github.com/ot-nemoto/parchiva/issues/111)で廃止した)。CIのテストジョブはsynthのみでこれを検知しない(テストが green でもこのスタックの変更が実環境に反映されているとは限らない)ため、その旨をREADMEにも明記する(セクション9参照)。
@@ -140,6 +140,7 @@ jobs:
         env:
           BASIC_AUTH_USER: ci
           BASIC_AUTH_PASSWORD: ci-dummy
+          ADMIN_EMAIL: ci@example.com
 
   deploy:
     needs: test
@@ -170,6 +171,7 @@ jobs:
         env:
           BASIC_AUTH_USER: ${{ secrets.BASIC_AUTH_USER }}
           BASIC_AUTH_PASSWORD: ${{ secrets.BASIC_AUTH_PASSWORD }}
+          ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
 ```
 
 ## 8. 確定事項(旧: 未確定事項)
