@@ -21,14 +21,17 @@ npm run check
 npm run test:viewer
 npm run build:viewer   # これがないと、npm test の CDK のテストが失敗する
 npm test
+BASIC_AUTH_USER=ci BASIC_AUTH_PASSWORD=ci-dummy npx cdk synth --all --quiet   # ダミーの値で、CDK の合成だけを確かめる
 ```
 
+- コメントから起動したときは `npx cdk` を実行できないので、合成の確認は CI の結果で確かめる。
 - 書式の自動修正は `npm run check:write`。
 - 画面（`web/`・`viewer/`）を変えたときは、公開のあとにサイトで見て確かめる項目を、確認事項に「（人が確認）」と書く。
 
 ### ブランチとデプロイ
 
-- 作業ブランチは `develop`（デフォルトブランチ）から切り、PR も `develop` に出す。⚠️ `develop` へのマージで、使っているサイト（環境は本番の 1 つだけ）にデプロイされる。
+- 作業ブランチは `develop`（デフォルトブランチ）から切り、PR も `develop` に出す。`develop` へのマージでは、確認だけが動く。
+- `master` へのマージ（リリース）で、使っているサイト（環境は本番の 1 つだけ）にデプロイされる。AWS のデプロイ用ロールは `master` だけを信頼する。`develop` を信頼する形に戻さない（コメントから起動した Claude が `develop` で動くため）。
 - デプロイ（`cdk deploy`・`ci.yml` の手動実行）と、Basic 認証の変更（`scripts/set-basic-auth.sh`）は、ユーザーから指示があったときだけ行う。コメントから起動したときは、どちらも行わない。
 - `parchiva-cicd-stack`（GitHub Actions が使う AWS のロール）のデプロイは、ユーザーが手元で行う。変える PR には、確認事項に「（人が確認）」と手順を書く。
 

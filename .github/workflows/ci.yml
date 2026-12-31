@@ -4,7 +4,7 @@ name: CI
 
 on:
   push:
-    branches: [develop]
+    branches: [develop, master]
   pull_request:
     branches: [develop]
   workflow_dispatch:
@@ -12,20 +12,17 @@ on:
 permissions:
   contents: read
 
-# PR-triggered runs get their own group per PR number (never collide with
-# other PRs; cancel-in-progress so a rapid follow-up push cancels the stale
-# run instead of both running to completion). develop-push/workflow_dispatch
-# runs share one fixed group, reserved at trigger time so ordering follows
-# push order - not each run's own test-job duration, which job-scoped
-# concurrency on `deploy` alone would allow to reorder (a newer push's test
-# finishing first would let it acquire the deploy slot ahead of an older,
-# slower-tested push, deploying stale code after fresher code). Queues
-# (cancel-in-progress: false) rather than cancels, since CloudFormation
-# rejects a second concurrent `cdk deploy` with UPDATE_IN_PROGRESS instead of
-# queueing it itself.
+# One group per ref. Runs for a PR or for develop only test, so a newer push
+# cancels the stale run. Runs on master deploy: they queue instead
+# (cancel-in-progress: false), since CloudFormation rejects a second concurrent
+# `cdk deploy` with UPDATE_IN_PROGRESS. The group is reserved at trigger time,
+# not on the `deploy` job alone, so that ordering follows push order and stale
+# code is never deployed after fresher code. develop must not share master's
+# group: only one run can wait in a group, and a newer one replaces it, so a
+# develop push could drop a waiting deploy.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || 'cdk-deploy-parchiva-stack' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 jobs:
   test:
@@ -47,10 +44,17 @@ jobs:
       # viewer in web/viewer/ (see assertViewerBuilt).
       - run: npm run build:viewer
       - run: npm test
+      # Synthesizes the real app (cdk/bin/parchiva.ts), which `npm test` does
+      # not cover. Needs no AWS credentials; the values are dummies.
+      - run: npx cdk synth --all --quiet
+        env:
+          BASIC_AUTH_USER: ci
+          BASIC_AUTH_PASSWORD: ci-dummy
 
   deploy:
     needs: test
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/develop'
+    # The deploy role trusts only this ref (GITHUB_REF in cdk/lib/cicd-stack.ts).
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     permissions:
       id-token: write # OIDC - deploy job only, never given to test/PR runs
@@ -68,7 +72,8 @@ jobs:
       - run: npm ci --prefix viewer
       # web/viewer/ is gitignored build output deployed with the rest of web/.
       - run: npm run build:viewer
-      - uses: aws-actions/configure-aws-credentials@v6
+      # Third-party actions are pinned to a commit SHA.
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           # Must match PRIMARY_REGION in cdk/lib/config.ts - kept in sync by

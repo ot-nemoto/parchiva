@@ -1,6 +1,6 @@
 # GitHub Actionsによるcdk deploy自動化 設計
 
-[README.md](../README.md)の「デプロイする」で運用者が手動実行している`cdk deploy`を、`develop`へのマージを契機にGitHub Actionsで自動実行する。実行環境としてGitHub Actions / AWS純正(CodePipeline等) / その他CIサービスを比較し、GitHub Actionsを採用した経緯は[#30](https://github.com/ot-nemoto/parchiva/issues/30)を参照(既にGitHubにあるリポジトリで追加コスト無し。CodePipelineは使っていなくても月$1/パイプラインの固定費がかかるため不採用)。
+[README.md](../README.md)の「デプロイする」で運用者が手動実行している`cdk deploy`を、`master`へのマージを契機にGitHub Actionsで自動実行する。実行環境としてGitHub Actions / AWS純正(CodePipeline等) / その他CIサービスを比較し、GitHub Actionsを採用した経緯は[#30](https://github.com/ot-nemoto/parchiva/issues/30)を参照(既にGitHubにあるリポジトリで追加コスト無し。CodePipelineは使っていなくても月$1/パイプラインの固定費がかかるため不採用)。
 
 ## 現状の補足
 
@@ -8,11 +8,15 @@
 
 ## 1. トリガー
 
-- `push`(`develop`ブランチ、PRマージ時)→ テスト → デプロイ
+- `push`(`master`ブランチ、リリースのPRのマージ時)→ テスト → デプロイ
+- `push`(`develop`ブランチ、PRマージ時)→ テストのみ(デプロイしない)
 - `pull_request`(base: `develop`)→ テストのみ(デプロイしない)
-- `workflow_dispatch` → テスト → デプロイ(手元でのデプロイ失敗時の再実行用。`develop`ブランチから実行することを想定)
+- `workflow_dispatch` → テスト → デプロイ(デプロイ失敗時の再実行用。`master`ブランチから実行したときだけデプロイする)
 
-1本の`.github/workflows/ci.yml`に`test`ジョブ(常時実行)と`deploy`ジョブ(`needs: test`、`if: github.ref == 'refs/heads/develop' && github.event_name != 'pull_request'`)を分ける構成にする。テストジョブを分けて重複定義しないことで、PRチェックとデプロイ前ゲートを同じ定義で担保する。
+1本の`.github/workflows/ci.yml`に`test`ジョブ(常時実行)と`deploy`ジョブ(`needs: test`、`if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'`)を分ける構成にする。テストジョブを分けて重複定義しないことで、PRチェックとデプロイ前ゲートを同じ定義で担保する。
+
+> [!NOTE]
+> 当初は`develop`へのマージでデプロイしていたが、[#157](https://github.com/ot-nemoto/parchiva/issues/157)で`master`に変えた。本番に出す時点を、リリースのPRのマージにそろえるため。また、IssueやPRのコメントから起動するClaude([claude.yml](../.github/workflows/claude.yml))が、`id-token: write`を持って`develop`で動くため、デプロイ用のロールが`develop`を信頼しないようにするため。
 
 ## 2. 認証: GitHub OIDC + IAMロール
 
@@ -35,7 +39,7 @@
 - 新規IAMロール名(案): `parchiva-github-actions-deploy`
 - 信頼ポリシー: Principalを新規作成するOIDCプロバイダに限定し、`Condition`で以下をチェック
   - `token.actions.githubusercontent.com:aud` = `sts.amazonaws.com`
-  - `token.actions.githubusercontent.com:sub` = `repo:ot-nemoto@41175383/parchiva@1358757701:ref:refs/heads/develop`(`develop`ブランチからのpush・`workflow_dispatch`のみに限定。他ブランチ・PRからは`AssumeRoleWithWebIdentity`自体が拒否される)
+  - `token.actions.githubusercontent.com:sub` = `repo:ot-nemoto@41175383/parchiva@1358757701:ref:refs/heads/master`(`master`ブランチからのpush・`workflow_dispatch`のみに限定。他ブランチ・PRからは`AssumeRoleWithWebIdentity`自体が拒否される)
     - IDは改名しても変わらないが、名前の部分も照合される。リポジトリを改名するときは、先に新旧両方の名前を許可した状態で`parchiva-cicd-stack`を手動デプロイしておく(`xxxapp`から`parchiva`への改名時に実施)
 
   > [!IMPORTANT]
@@ -64,7 +68,7 @@
 現在README「デプロイする」で運用者が手動exportしている`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`を、GitHub Encrypted Secretsに移す。
 
 - 既存の値は、README「Basic認証の資格情報を確認する」の手順(デプロイ済みCloudFront Functionからbase64値を復元)で取得し、`gh secret set BASIC_AUTH_USER`/`gh secret set BASIC_AUTH_PASSWORD`で登録する(1回だけの手動作業)
-- 以後、資格情報を変更したい場合はGitHub Secretsを更新して`workflow_dispatch`で再デプロイする(README側の手順更新はセクション9参照)
+- 以後、資格情報を変更したい場合はGitHub Secretsを更新して`master`での`workflow_dispatch`で再デプロイする(README側の手順更新はセクション9参照)
 
 ## 4. テストゲート
 
@@ -74,12 +78,13 @@
 npm ci
 npm run check
 npm test
+npx cdk synth --all --quiet   # Basic認証の値はダミー
 ```
 
-`test`ジョブはAWS認証情報も環境変数も一切不要(CDKのユニットテストは`synthTemplate()`でスタックをsynthするだけで実AWSには接続しない。既存の[cdk/test/parchiva-stack.test.ts](../cdk/test/parchiva-stack.test.ts)等は`ParchivaStack`を直接インスタンス化し、`basicAuthUsername`/`basicAuthPassword`にリテラル値を渡している。`requireEnv`を呼ぶ[cdk/bin/parchiva.ts](../cdk/bin/parchiva.ts)自体は`npm test`の対象に一切含まれず実行されない)。
+`test`ジョブはAWS認証情報が一切不要(CDKのユニットテストは`synthTemplate()`でスタックをsynthするだけで実AWSには接続しない。既存の[cdk/test/parchiva-stack.test.ts](../cdk/test/parchiva-stack.test.ts)等は`ParchivaStack`を直接インスタンス化し、`basicAuthUsername`/`basicAuthPassword`にリテラル値を渡している。`requireEnv`を呼ぶ[cdk/bin/parchiva.ts](../cdk/bin/parchiva.ts)自体は`npm test`の対象に一切含まれず実行されない)。
 
 > [!NOTE]
-> つまり現在の`npm test`は実際のデプロイ経路である`cdk/bin/parchiva.ts`(2つのスタックの結線・`requireEnv`のガード)を一切カバーしていない。デプロイ前ゲートとして機能するのは`cdk deploy`コマンド自体がAppを合成する時点であり、CIの`test`ジョブはそれより手前の単体テストに過ぎない。実用上は問題無いが、このCD自動化を安全網として過信しないための注記として残す。
+> `npm test`は実際のデプロイ経路である`cdk/bin/parchiva.ts`(2つのスタックの結線・`requireEnv`のガード)をカバーしない。そのため、`cdk synth`でApp全体の合成を確かめる(ダミーの`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`を渡す)。確かめるのは合成までで、実際のAWSに適用できるかはデプロイするまで分からない。
 
 ## 5. 環境構成
 
@@ -98,7 +103,7 @@ name: CI
 
 on:
   push:
-    branches: [develop]
+    branches: [develop, master]
   pull_request:
     branches: [develop]
   workflow_dispatch:
@@ -106,18 +111,17 @@ on:
 permissions:
   contents: read
 
-# PRトリガーはPR番号ごとに専用グループにする(他PRと衝突しない。
-# cancel-in-progressで同一PRへの後続pushが古い実行をキャンセルする)。
-# develop へのpush・workflow_dispatchは固定の1グループを共有し、トリガー時点
-# で予約する(push順を保つため。deployジョブ単体にconcurrencyを付けると、各
-# runのtestジョブの所要時間次第でデプロイ順が入れ替わり、後発pushの方が先に
-# デプロイされた後で先発pushが古いコードで上書きしてしまうリスクがある)。
-# cancel-in-progress: falseでキャンセルではなくキューイングする
-# (CloudFormationは2重の cdk deploy を UPDATE_IN_PROGRESS エラーで拒否する
-# だけでキューイングはしてくれないため)。
+# ブランチ(PR)ごとに1グループにする。PR・developはテストだけなので、後続の
+# pushが古い実行をキャンセルする。masterはデプロイするので、キャンセルせずに
+# キューイングする(CloudFormationは2重の cdk deploy を UPDATE_IN_PROGRESS
+# エラーで拒否するだけでキューイングはしてくれないため)。グループはトリガー
+# 時点で予約し、push順を保つ(deployジョブ単体に付けると、testジョブの所要時間
+# 次第で順序が入れ替わり、古いコードで上書きしてしまうリスクがある)。
+# developとmasterを同じグループにしない(待てる実行は1グループに1つだけで、
+# 新しい実行に置き換わるため、developへのpushが待機中のデプロイを消しうる)。
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || 'cdk-deploy-parchiva-stack' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 jobs:
   test:
@@ -131,10 +135,14 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm test
+      - run: npx cdk synth --all --quiet
+        env:
+          BASIC_AUTH_USER: ci
+          BASIC_AUTH_PASSWORD: ci-dummy
 
   deploy:
     needs: test
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/develop'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     permissions:
       id-token: write   # OIDC用。deployジョブだけに付与し、test(PR含む)には渡さない
@@ -146,7 +154,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: aws-actions/configure-aws-credentials@<コミットのSHA>   # 外部のアクションはSHAで固定する
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           # cdk/lib/config.ts の PRIMARY_REGION と手動で一致させること(YAML側
@@ -173,7 +181,7 @@ jobs:
 
 このIssueは設計のみのスコープだが、実装Issueで以下も合わせて更新する必要がある(自動デプロイ導入後もこれらが「手動でexportしてデプロイする」という古い手順のままだと、どちらが正になるドキュメントに混乱を招くため、実装Issueの作業内容にも引き継ぐ):
 
-- [README.md](../README.md)「デプロイする」: 現在は運用者が手動exportして`cdk deploy`する手順のみが書かれている。`parchiva-stack`の通常の更新は`develop`へのマージで自動デプロイされる旨に更新し、手動`cdk deploy`は「初回の`parchiva-cicd-stack`作成」「`pdf-archive-certificate-stack`(#111で廃止)/`parchiva-cicd-stack`自体の変更時」「`workflow_dispatch`が使えない場合の緊急時」に限定する説明に改める
+- [README.md](../README.md)「デプロイする」: 現在は運用者が手動exportして`cdk deploy`する手順のみが書かれている。`parchiva-stack`の通常の更新は`master`へのマージで自動デプロイされる旨に更新し、手動`cdk deploy`は「初回の`parchiva-cicd-stack`作成」「`pdf-archive-certificate-stack`(#111で廃止)/`parchiva-cicd-stack`自体の変更時」「`workflow_dispatch`が使えない場合の緊急時」に限定する説明に改める
 - [README.md](../README.md)「サイトへのアクセス」: 「認証情報はデプロイ時に指定した...(「デプロイする」参照)」の一文が、Secrets移行後も引き続き正しい説明になるよう見直す(参照先の「デプロイする」自体が変わるため)
 - [cdk/bin/parchiva.ts](../cdk/bin/parchiva.ts)のコメント`// Never committed: set these in the shell before \`cdk deploy\` (see README).`: GitHub Actions経由のデプロイでは人間がシェルでexportするのではなくSecretsから注入される点が伝わるよう更新する
 

@@ -44,7 +44,7 @@ test("the deploy role allows a session longer than IAM's 1-hour default, for a s
   );
 });
 
-test("the deploy role's trust policy is scoped to this repo's develop branch only", () => {
+test("the deploy role's trust policy is scoped to this repo's master branch only", () => {
   const template = synthTemplate();
 
   template.hasResourceProperties(
@@ -62,7 +62,7 @@ test("the deploy role's trust policy is scoped to this repo's develop branch onl
               },
               StringLike: {
                 "token.actions.githubusercontent.com:sub":
-                  "repo:ot-nemoto@41175383/parchiva@1358757701:ref:refs/heads/develop",
+                  "repo:ot-nemoto@41175383/parchiva@1358757701:ref:refs/heads/master",
               },
             },
           }),

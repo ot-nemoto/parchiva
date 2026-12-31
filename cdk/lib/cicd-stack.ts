@@ -22,7 +22,7 @@ import { NAMING_PREFIX, PRIMARY_REGION } from "./config";
 // them are matched too: before renaming the repo, deploy this stack with
 // both the old and new names allowed, or every deploy will be rejected.
 export const GITHUB_REPO = "ot-nemoto@41175383/parchiva@1358757701";
-export const GITHUB_REF = "refs/heads/develop";
+export const GITHUB_REF = "refs/heads/master";
 
 // CDK bootstrap's own execution roles already hold the permissions `cdk
 // deploy` actually needs; this stack only needs to let GitHub Actions assume
@@ -53,9 +53,10 @@ export class CicdStack extends Stack {
 
     const deployRole = new Role(this, "GitHubActionsDeployRole", {
       roleName: `${NAMING_PREFIX}-github-actions-deploy`,
-      // Restricted to this repo's develop branch: covers both a push to
-      // develop and a workflow_dispatch run started from develop, but not
+      // Restricted to this repo's master branch: covers both a push to
+      // master and a workflow_dispatch run started from master, but not
       // pull_request runs (whose sub claim has no ref) or any other branch.
+      // Never trust develop: claude.yml runs there with id-token: write.
       assumedBy: new OpenIdConnectPrincipal(provider, {
         StringEquals: {
           "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
