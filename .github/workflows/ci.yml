@@ -1,10 +1,12 @@
+# The deploy role trusts this workflow name (GITHUB_DEPLOY_WORKFLOW in
+# cdk/lib/cicd-stack.ts): redeploy parchiva-cicd-stack before renaming it.
 name: CI
 
 # See docs/cd-design.md for the design behind this workflow.
 
 on:
   push:
-    branches: [develop, master]
+    branches: [develop]
   pull_request:
     branches: [develop]
   workflow_dispatch:
@@ -12,17 +14,20 @@ on:
 permissions:
   contents: read
 
-# One group per ref. Runs for a PR or for develop only test, so a newer push
-# cancels the stale run. Runs on master deploy: they queue instead
-# (cancel-in-progress: false), since CloudFormation rejects a second concurrent
-# `cdk deploy` with UPDATE_IN_PROGRESS. The group is reserved at trigger time,
-# not on the `deploy` job alone, so that ordering follows push order and stale
-# code is never deployed after fresher code. develop must not share master's
-# group: only one run can wait in a group, and a newer one replaces it, so a
-# develop push could drop a waiting deploy.
+# PR-triggered runs get their own group per PR number (never collide with
+# other PRs; cancel-in-progress so a rapid follow-up push cancels the stale
+# run instead of both running to completion). develop-push/workflow_dispatch
+# runs share one fixed group, reserved at trigger time so ordering follows
+# push order - not each run's own test-job duration, which job-scoped
+# concurrency on `deploy` alone would allow to reorder (a newer push's test
+# finishing first would let it acquire the deploy slot ahead of an older,
+# slower-tested push, deploying stale code after fresher code). Queues
+# (cancel-in-progress: false) rather than cancels, since CloudFormation
+# rejects a second concurrent `cdk deploy` with UPDATE_IN_PROGRESS instead of
+# queueing it itself.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || 'cdk-deploy-parchiva-stack' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -53,8 +58,7 @@ jobs:
 
   deploy:
     needs: test
-    # The deploy role trusts only this ref (GITHUB_REF in cdk/lib/cicd-stack.ts).
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
     permissions:
       id-token: write # OIDC - deploy job only, never given to test/PR runs

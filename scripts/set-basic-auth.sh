@@ -2,7 +2,7 @@
 # Updates the Basic Auth credentials and redeploys via the normal GitHub
 # Actions pipeline (see README "デプロイする"). Does not run `cdk deploy`
 # locally - it updates the GitHub Secrets the deploy job reads, then
-# triggers a workflow_dispatch run of ci.yml on master and waits for it.
+# triggers a workflow_dispatch run of ci.yml on develop and waits for it.
 set -euo pipefail
 
 REPO="ot-nemoto/parchiva"
@@ -60,20 +60,20 @@ if ! gh secret set BASIC_AUTH_PASSWORD --repo "$REPO" --body "$new_password"; th
   fail "BASIC_AUTH_PASSWORD の設定に失敗しました" 2
 fi
 
-# --event workflow_dispatch excludes runs from a concurrent push to master -
+# --event workflow_dispatch excludes runs from a concurrent push to develop -
 # without it, a push landing around the same time could be mistaken for the
 # run this script triggers, and its unrelated outcome reported instead.
-before_run_id=$(gh run list --repo "$REPO" --workflow "$WORKFLOW" --branch master --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+before_run_id=$(gh run list --repo "$REPO" --workflow "$WORKFLOW" --branch develop --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId // empty')
 
 echo "再デプロイをトリガーしています..."
-if ! gh workflow run "$WORKFLOW" --repo "$REPO" --ref master; then
+if ! gh workflow run "$WORKFLOW" --repo "$REPO" --ref develop; then
   fail "ワークフローのトリガーに失敗しました(GitHub Secretsは更新済みです。手動でworkflow_dispatchを実行してください)" 3
 fi
 
 echo "新しい実行を確認しています..."
 run_id=""
 for _ in $(seq 1 10); do
-  candidate=$(gh run list --repo "$REPO" --workflow "$WORKFLOW" --branch master --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+  candidate=$(gh run list --repo "$REPO" --workflow "$WORKFLOW" --branch develop --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId // empty')
   if [ -n "$candidate" ] && [ "$candidate" != "$before_run_id" ]; then
     run_id="$candidate"
     break

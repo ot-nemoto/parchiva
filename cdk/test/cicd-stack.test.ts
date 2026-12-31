@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { App } from "aws-cdk-lib";
 import { Match, Template } from "aws-cdk-lib/assertions";
-import { CicdStack } from "../lib/cicd-stack";
+import { CicdStack, GITHUB_DEPLOY_WORKFLOW } from "../lib/cicd-stack";
 
 function synthTemplate(): Template {
   const app = new App();
@@ -44,7 +46,7 @@ test("the deploy role allows a session longer than IAM's 1-hour default, for a s
   );
 });
 
-test("the deploy role's trust policy is scoped to this repo's master branch only", () => {
+test("the deploy role's trust policy is scoped to this repo's CI workflow on the develop branch only", () => {
   const template = synthTemplate();
 
   template.hasResourceProperties(
@@ -59,10 +61,11 @@ test("the deploy role's trust policy is scoped to this repo's master branch only
             Condition: {
               StringEquals: {
                 "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                "token.actions.githubusercontent.com:workflow": "CI",
               },
               StringLike: {
                 "token.actions.githubusercontent.com:sub":
-                  "repo:ot-nemoto@41175383/parchiva@1358757701:ref:refs/heads/master",
+                  "repo:ot-nemoto@41175383/parchiva@1358757701:ref:refs/heads/develop",
               },
             },
           }),
@@ -117,4 +120,14 @@ test("outputs the deploy role's ARN", () => {
   const template = synthTemplate();
 
   template.hasOutput("DeployRoleArn", {});
+});
+
+test("only ci.yml carries the workflow name the deploy role trusts", () => {
+  const dir = join(__dirname, "../../.github/workflows");
+  const trusted = readdirSync(dir).filter((file) =>
+    readFileSync(join(dir, file), "utf8")
+      .split("\n")
+      .includes(`name: ${GITHUB_DEPLOY_WORKFLOW}`),
+  );
+  assert.deepEqual(trusted, ["ci.yml"]);
 });

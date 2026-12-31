@@ -30,8 +30,9 @@ BASIC_AUTH_USER=ci BASIC_AUTH_PASSWORD=ci-dummy npx cdk synth --all --quiet   # 
 
 ### ブランチとデプロイ
 
-- 作業ブランチは `develop`（デフォルトブランチ）から切り、PR も `develop` に出す。`develop` へのマージでは、確認だけが動く。
-- `master` へのマージ（リリース）で、使っているサイト（環境は本番の 1 つだけ）にデプロイされる。AWS のデプロイ用ロールは `master` だけを信頼する。`develop` を信頼する形に戻さない（コメントから起動した Claude が `develop` で動くため）。
+- 作業ブランチは `develop`（デフォルトブランチ）から切り、PR も `develop` に出す。⚠️ `develop` へのマージで、使っているサイト（環境は 1 つだけ）にデプロイされる。
+- `master` へのマージ（リリース）では、タグと Release だけを作る。`master` のデプロイ先は未定。
+- AWS のデプロイ用ロールは、`develop` の `ci.yml`（ワークフロー名 `CI`）だけを信頼する。`ci.yml` の `name` を変えない。ほかのワークフローに `CI` という名前を付けない。
 - デプロイ（`cdk deploy`・`ci.yml` の手動実行）と、Basic 認証の変更（`scripts/set-basic-auth.sh`）は、ユーザーから指示があったときだけ行う。コメントから起動したときは、どちらも行わない。
 - `parchiva-cicd-stack`（GitHub Actions が使う AWS のロール）のデプロイは、ユーザーが手元で行う。変える PR には、確認事項に「（人が確認）」と手順を書く。
 
