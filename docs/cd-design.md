@@ -38,7 +38,8 @@
 - 信頼ポリシー: Principalを新規作成するOIDCプロバイダに限定し、`Condition`で以下をチェック
   - `token.actions.githubusercontent.com:aud` = `sts.amazonaws.com`
   - `token.actions.githubusercontent.com:sub` = `repo:ot-nemoto@41175383/parchiva@1358757701:ref:refs/heads/develop`(`develop`ブランチからのpush・`workflow_dispatch`のみに限定。他ブランチ・PRからは`AssumeRoleWithWebIdentity`自体が拒否される)
-  - `token.actions.githubusercontent.com:workflow` = `CI`(`ci.yml`の`name`)。IssueやPRのコメントから起動するClaude([claude.yml](../.github/workflows/claude.yml))も`id-token: write`を持って`develop`で動き、`sub`が同じ値になるため、ワークフロー名でも絞る([#157](https://github.com/ot-nemoto/parchiva/issues/157))。`ci.yml`の`name`を変えるときは、先に`parchiva-cicd-stack`を手動デプロイする。GitHubのEnvironmentで分ける方法は、非公開リポジトリの無料プランでは設定できないため使わない
+    - GitHubのEnvironmentへの移行中([#163](https://github.com/ot-nemoto/parchiva/issues/163))は、`repo:ot-nemoto@41175383/parchiva@1358757701:environment:develop`も許可する。ジョブに`environment`を付けると`sub`がこの形に変わり、ブランチ名が入らなくなるため、Environment `develop`を使えるブランチは、GitHubの設定で`develop`だけに絞る。移行が済んだら`ref`の形を外す
+  - `token.actions.githubusercontent.com:workflow` = `CI`(`ci.yml`の`name`)。IssueやPRのコメントから起動するClaude([claude.yml](../.github/workflows/claude.yml))も`id-token: write`を持って`develop`で動き、`sub`が同じ値になるため、ワークフロー名でも絞る([#157](https://github.com/ot-nemoto/parchiva/issues/157))。`ci.yml`の`name`を変えるときは、先に`parchiva-cicd-stack`を手動デプロイする。Environmentに移したあとも、この条件は残す
     - IDは改名しても変わらないが、名前の部分も照合される。リポジトリを改名するときは、先に新旧両方の名前を許可した状態で`parchiva-cicd-stack`を手動デプロイしておく(`xxxapp`から`parchiva`への改名時に実施)
 
   > [!IMPORTANT]
@@ -87,7 +88,7 @@ npx cdk synth --all --quiet   # Basic認証の値はダミー
 
 ## 5. 環境構成
 
-現在は単一環境で、`develop`からデプロイする。`master`は別のデプロイ先にする方針で、デプロイ先が決まったら別Issueで足す。
+現在は単一環境で、`develop`からデプロイする。`master`は、`develop`とは別のAWSアカウントにデプロイする方針で、デプロイ先は未定。決まったら別Issueで足す。環境ごとの値は、GitHubのEnvironment(`develop`・`production`)に分けて持つ([#163](https://github.com/ot-nemoto/parchiva/issues/163)で移行中。`production`は、デプロイ先が決まるまで作らない)。
 
 ## 6. 失敗時の通知
 
