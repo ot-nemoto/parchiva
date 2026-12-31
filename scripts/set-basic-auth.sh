@@ -98,9 +98,11 @@ if [ "$status" != "completed" ]; then
   exit 0
 fi
 
-conclusion=$(gh run view "$run_id" --repo "$REPO" --json conclusion --jq '.conclusion')
+# The deploy job's own result, not the run's: a run whose deploy job was
+# skipped still concludes as "success" without having changed anything.
+conclusion=$(gh run view "$run_id" --repo "$REPO" --json jobs --jq '[.jobs[] | select(.name == "deploy") | .conclusion][0] // "not found"')
 if [ "$conclusion" = "success" ]; then
   echo "再デプロイに成功しました。新しい資格情報が有効になっています。"
 else
-  fail "再デプロイが失敗しました(結果: $conclusion)。https://github.com/$REPO/actions/runs/$run_id を確認してください" 4
+  fail "再デプロイされていません(deployジョブの結果: $conclusion)。https://github.com/$REPO/actions/runs/$run_id を確認してください" 4
 fi
