@@ -14,6 +14,8 @@
 
 1本の`.github/workflows/ci.yml`に`test`ジョブ(常時実行)と`deploy`ジョブ(`needs: test`、`if: github.ref == 'refs/heads/develop' && github.event_name != 'pull_request'`)を分ける構成にする。テストジョブを分けて重複定義しないことで、PRチェックとデプロイ前ゲートを同じ定義で担保する。
 
+`master`へのpush(リリース)では、`release.yml`がタグとReleaseを作るだけで、デプロイはしない。`develop`と`master`でデプロイ先を分ける方針だが、`master`のデプロイ先は未定([#157](https://github.com/ot-nemoto/parchiva/issues/157))。今のサイトは`develop`のデプロイ先とする。
+
 ## 2. 認証: GitHub OIDC + IAMロール
 
 長期的なAWSアクセスキーをGitHub Secretsに置かない。GitHubのOIDCプロバイダをAWS側に登録し、GitHub Actions実行時に発行される短命なOIDCトークンでAWS IAMロールに`AssumeRoleWithWebIdentity`する。
@@ -36,6 +38,7 @@
 - 信頼ポリシー: Principalを新規作成するOIDCプロバイダに限定し、`Condition`で以下をチェック
   - `token.actions.githubusercontent.com:aud` = `sts.amazonaws.com`
   - `token.actions.githubusercontent.com:sub` = `repo:ot-nemoto@41175383/parchiva@1358757701:ref:refs/heads/develop`(`develop`ブランチからのpush・`workflow_dispatch`のみに限定。他ブランチ・PRからは`AssumeRoleWithWebIdentity`自体が拒否される)
+  - `token.actions.githubusercontent.com:workflow` = `CI`(`ci.yml`の`name`)。IssueやPRのコメントから起動するClaude([claude.yml](../.github/workflows/claude.yml))も`id-token: write`を持って`develop`で動き、`sub`が同じ値になるため、ワークフロー名でも絞る([#157](https://github.com/ot-nemoto/parchiva/issues/157))。`ci.yml`の`name`を変えるときは、先に`parchiva-cicd-stack`を手動デプロイする。GitHubのEnvironmentで分ける方法は、非公開リポジトリの無料プランでは設定できないため使わない
     - IDは改名しても変わらないが、名前の部分も照合される。リポジトリを改名するときは、先に新旧両方の名前を許可した状態で`parchiva-cicd-stack`を手動デプロイしておく(`xxxapp`から`parchiva`への改名時に実施)
 
   > [!IMPORTANT]
@@ -74,16 +77,17 @@
 npm ci
 npm run check
 npm test
+npx cdk synth --all --quiet   # Basic認証の値はダミー
 ```
 
-`test`ジョブはAWS認証情報も環境変数も一切不要(CDKのユニットテストは`synthTemplate()`でスタックをsynthするだけで実AWSには接続しない。既存の[cdk/test/parchiva-stack.test.ts](../cdk/test/parchiva-stack.test.ts)等は`ParchivaStack`を直接インスタンス化し、`basicAuthUsername`/`basicAuthPassword`にリテラル値を渡している。`requireEnv`を呼ぶ[cdk/bin/parchiva.ts](../cdk/bin/parchiva.ts)自体は`npm test`の対象に一切含まれず実行されない)。
+`test`ジョブはAWS認証情報が一切不要(CDKのユニットテストは`synthTemplate()`でスタックをsynthするだけで実AWSには接続しない。既存の[cdk/test/parchiva-stack.test.ts](../cdk/test/parchiva-stack.test.ts)等は`ParchivaStack`を直接インスタンス化し、`basicAuthUsername`/`basicAuthPassword`にリテラル値を渡している。`requireEnv`を呼ぶ[cdk/bin/parchiva.ts](../cdk/bin/parchiva.ts)自体は`npm test`の対象に一切含まれず実行されない)。
 
 > [!NOTE]
-> つまり現在の`npm test`は実際のデプロイ経路である`cdk/bin/parchiva.ts`(2つのスタックの結線・`requireEnv`のガード)を一切カバーしていない。デプロイ前ゲートとして機能するのは`cdk deploy`コマンド自体がAppを合成する時点であり、CIの`test`ジョブはそれより手前の単体テストに過ぎない。実用上は問題無いが、このCD自動化を安全網として過信しないための注記として残す。
+> `npm test`は実際のデプロイ経路である`cdk/bin/parchiva.ts`(2つのスタックの結線・`requireEnv`のガード)をカバーしない。そのため、`cdk synth`でApp全体の合成を確かめる(ダミーの`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`を渡す)。確かめるのは合成までで、実際のAWSに適用できるかはデプロイするまで分からない。
 
 ## 5. 環境構成
 
-現在は単一環境(本番のみ)。ステージング環境は無し(個人利用規模でオーバースペックと判断)。将来的に必要になれば別Issueで検討する。
+現在は単一環境で、`develop`からデプロイする。`master`は別のデプロイ先にする方針で、デプロイ先が決まったら別Issueで足す。
 
 ## 6. 失敗時の通知
 
@@ -131,6 +135,10 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm test
+      - run: npx cdk synth --all --quiet
+        env:
+          BASIC_AUTH_USER: ci
+          BASIC_AUTH_PASSWORD: ci-dummy
 
   deploy:
     needs: test
@@ -146,7 +154,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: aws-actions/configure-aws-credentials@<コミットのSHA>   # 外部のアクションはSHAで固定する
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           # cdk/lib/config.ts の PRIMARY_REGION と手動で一致させること(YAML側

@@ -1,3 +1,5 @@
+# The deploy role trusts this workflow name (GITHUB_DEPLOY_WORKFLOW in
+# cdk/lib/cicd-stack.ts): redeploy parchiva-cicd-stack before renaming it.
 name: CI
 
 # See docs/cd-design.md for the design behind this workflow.
@@ -47,6 +49,12 @@ jobs:
       # viewer in web/viewer/ (see assertViewerBuilt).
       - run: npm run build:viewer
       - run: npm test
+      # Synthesizes the real app (cdk/bin/parchiva.ts), which `npm test` does
+      # not cover. Needs no AWS credentials; the values are dummies.
+      - run: npx cdk synth --all --quiet
+        env:
+          BASIC_AUTH_USER: ci
+          BASIC_AUTH_PASSWORD: ci-dummy
 
   deploy:
     needs: test
@@ -68,7 +76,8 @@ jobs:
       - run: npm ci --prefix viewer
       # web/viewer/ is gitignored build output deployed with the rest of web/.
       - run: npm run build:viewer
-      - uses: aws-actions/configure-aws-credentials@v6
+      # Third-party actions are pinned to a commit SHA.
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           # Must match PRIMARY_REGION in cdk/lib/config.ts - kept in sync by

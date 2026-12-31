@@ -18,7 +18,7 @@ SITE_DOMAIN=$(aws cloudformation describe-stacks --stack-name parchiva-stack \
 
 ## デプロイする
 
-`parchiva-stack`(PDF配信本体)の通常の更新は、`develop`ブランチへのマージを契機にGitHub Actions([.github/workflows/ci.yml](.github/workflows/ci.yml))が自動で`cdk deploy`する。手元で手動デプロイする必要は無い。設計の詳細は[docs/cd-design.md](docs/cd-design.md)を参照。
+`parchiva-stack`(PDF配信本体)の通常の更新は、`develop`ブランチへのマージを契機にGitHub Actions([.github/workflows/ci.yml](.github/workflows/ci.yml))が自動で`cdk deploy`する。`master`へのマージ(リリース)では、タグとReleaseだけを作り、デプロイはしない(`master`のデプロイ先は未定)。手元で手動デプロイする必要は無い。設計の詳細は[docs/cd-design.md](docs/cd-design.md)を参照。
 
 手動での`cdk deploy`が必要になるのは以下のケースのみ:
 
