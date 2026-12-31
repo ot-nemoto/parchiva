@@ -22,8 +22,7 @@ import { NAMING_PREFIX, PRIMARY_REGION } from "./config";
 // them are matched too: before renaming the repo, deploy this stack with
 // both the old and new names allowed, or every deploy will be rejected.
 export const GITHUB_REPO = "ot-nemoto@41175383/parchiva@1358757701";
-export const GITHUB_REF = "refs/heads/develop";
-// GitHub Environment the deploy job will run in (issue #163).
+// GitHub Environment the deploy job runs in (`environment:` in ci.yml).
 export const GITHUB_ENVIRONMENT = "develop";
 // `name:` of the only workflow allowed to deploy (.github/workflows/ci.yml).
 export const GITHUB_DEPLOY_WORKFLOW = "CI";
@@ -57,17 +56,12 @@ export class CicdStack extends Stack {
 
     const deployRole = new Role(this, "GitHubActionsDeployRole", {
       roleName: `${NAMING_PREFIX}-github-actions-deploy`,
-      // Restricted to this repo's develop branch: covers both a push to
-      // develop and a workflow_dispatch run started from develop, but not
-      // pull_request runs (whose sub claim has no ref) or any other branch.
-      // The branch alone is not enough: claude.yml also runs on develop with
-      // id-token: write, so the workflow name is checked as well.
-      //
-      // Both sub formats are allowed while the deploy job moves to a GitHub
-      // Environment (issue #163): a job with `environment:` gets a sub with
-      // the environment's name in place of the ref. That form no longer says
-      // which branch ran, so the environment itself must be limited to
-      // develop in GitHub's settings. Drop the ref form after the move.
+      // Restricted to jobs running in this repo's "develop" Environment: a
+      // job with `environment:` gets a sub claim with the environment's name
+      // in place of the ref. The claim does not say which branch ran, so the
+      // environment itself must be limited to the develop branch in GitHub's
+      // settings. The workflow name is checked as well, so that no other
+      // workflow can deploy by naming the environment.
       assumedBy: new OpenIdConnectPrincipal(provider, {
         StringEquals: {
           "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
@@ -75,10 +69,7 @@ export class CicdStack extends Stack {
             GITHUB_DEPLOY_WORKFLOW,
         },
         StringLike: {
-          "token.actions.githubusercontent.com:sub": [
-            `repo:${GITHUB_REPO}:ref:${GITHUB_REF}`,
-            `repo:${GITHUB_REPO}:environment:${GITHUB_ENVIRONMENT}`,
-          ],
+          "token.actions.githubusercontent.com:sub": `repo:${GITHUB_REPO}:environment:${GITHUB_ENVIRONMENT}`,
         },
       }),
       // IAM's own default (1 hour) is what aws-actions/configure-aws-
