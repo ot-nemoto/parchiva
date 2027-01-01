@@ -11,7 +11,6 @@ import {
 } from "../../lambda/auth/session";
 import { WEB_DIR } from "../lib/parchiva-stack";
 
-const CREDENTIALS = Buffer.from("test-user:test-password").toString("base64");
 const KEY = "test-signing-key";
 const SUBJECT = sessionSubject("admin@example.com");
 const SOURCE = readFileSync(
@@ -26,8 +25,7 @@ type Result = {
 };
 
 const handler: (event: unknown) => Result = (() => {
-  const source = SOURCE.replace("__BASIC_AUTH_VALUE__", CREDENTIALS)
-    .replace("__SESSION_SIGNING_KEY__", KEY)
+  const source = SOURCE.replace("__SESSION_SIGNING_KEY__", KEY)
     .replace("__SESSION_SUBJECT__", SUBJECT)
     .replace("__SESSION_COOKIE__", SESSION_COOKIE);
   const context = vm.createContext({
@@ -96,8 +94,6 @@ for (const uri of PROTECTED_PATHS) {
   test(`${uri}: 401 without a login, let through with one`, () => {
     const denied = run(uri);
     assert.equal(denied.statusCode, 401);
-    // Would pop up the browser's own dialog.
-    assert.equal(denied.headers["www-authenticate"], undefined);
     assert.equal(denied.headers["cache-control"].value, "no-store");
 
     const allowed = run(uri, { session: validToken });
@@ -180,35 +176,12 @@ test("a browser that sends no sec-fetch-dest is recognized by its accept header"
   assert.equal(run("/", { headers, method: "POST" }).statusCode, 401);
 });
 
-test("Basic Auth still works, scheme in any case", () => {
-  for (const scheme of ["Basic", "basic"]) {
-    const headers = { authorization: `${scheme} ${CREDENTIALS}` };
-    assert.equal(run("/manifest.json", { headers }).statusCode, undefined);
-  }
-});
-
-for (const authorization of [
-  "",
-  "Basic",
-  `Bearer ${CREDENTIALS}`,
-  `Basic ${CREDENTIALS}x`,
-  `Basic ${Buffer.from("test-user:wrong-passwd").toString("base64")}`,
-]) {
-  test(`authorization "${authorization}" is rejected`, () => {
-    const headers = { authorization };
-    assert.equal(run("/manifest.json", { headers }).statusCode, 401);
-  });
-}
-
-test("/basic-login asks for the Basic Auth credentials, then goes to the top page", () => {
-  const asked = run("/basic-login", { headers: PAGE });
-  assert.equal(asked.statusCode, 401);
-  assert.match(asked.headers["www-authenticate"].value, /^Basic /);
-
-  const headers = { ...PAGE, authorization: `Basic ${CREDENTIALS}` };
-  const done = run("/basic-login", { headers });
-  assert.equal(done.statusCode, 302);
-  assert.equal(done.headers.location.value, "/");
+test("the former Basic Auth doesn't get in, nor does its login page exist", () => {
+  const headers = {
+    authorization: `Basic ${Buffer.from("user:password").toString("base64")}`,
+  };
+  assert.equal(run("/manifest.json", { headers }).statusCode, 401);
+  assert.equal(run("/basic-login", { headers }).statusCode, 401);
 });
 
 test("fits CloudFront Functions' 10 KB limit with room for the filled-in values", () => {

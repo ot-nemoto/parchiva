@@ -1,15 +1,13 @@
 // Runs on every viewer request, for every path (see withViewerAuth in
 // parchiva-stack.ts). Lets a request through if it is for the login page
-// itself, carries a valid session cookie (issued by lambda/auth), or - only
-// until the login has been tried out on the live site (issue #170) - valid
-// Basic Auth credentials. See docs/login-design.md.
+// itself or carries a valid session cookie (issued by lambda/auth). See
+// docs/login-design.md.
 // biome-ignore lint/style/useNodejsImportProtocol: CloudFront Functions only knows this module as "crypto".
 const crypto = require("crypto");
 
 const SIGNING_KEY = "__SESSION_SIGNING_KEY__";
 const SESSION_SUBJECT = "__SESSION_SUBJECT__";
 const SESSION_COOKIE = "__SESSION_COOKIE__";
-const expectedCredentials = "__BASIC_AUTH_VALUE__";
 
 // What a logged-out browser needs to log in. Exact paths only - a prefix
 // match could be widened by "..", encoded slashes and the like.
@@ -33,25 +31,8 @@ function handler(event) {
     return request;
   }
 
-  const basicAuthOk = isValidBasicAuth(headerValue(request, "authorization"));
-
-  // Opening this path by hand makes the browser ask for the Basic Auth
-  // credentials, which it then sends for the whole site.
-  if (request.uri === "/basic-login") {
-    return basicAuthOk
-      ? redirect("/")
-      : {
-          statusCode: 401,
-          statusDescription: "Unauthorized",
-          headers: {
-            "www-authenticate": { value: 'Basic realm="parchiva"' },
-            "cache-control": { value: "no-store" },
-          },
-        };
-  }
-
   const cookie = request.cookies[SESSION_COOKIE];
-  if (basicAuthOk || isValidSession(cookie ? cookie.value : "")) {
+  if (isValidSession(cookie ? cookie.value : "")) {
     return request;
   }
 
@@ -59,8 +40,7 @@ function handler(event) {
     const next = request.uri + queryStringOf(request.querystring);
     return redirect(`/login.html?next=${encodeURIComponent(next)}`);
   }
-  // No www-authenticate: the pages handle this themselves (web/common.js),
-  // and it would make the browser pop up its own Basic Auth dialog.
+  // The pages handle this themselves (web/common.js).
   return {
     statusCode: 401,
     statusDescription: "Unauthorized",
@@ -127,23 +107,6 @@ function isValidSession(token) {
     .update(`parchiva-session.v1.${parts[1]}.${SESSION_SUBJECT}`)
     .digest("base64url");
   return constantTimeEquals(parts[2], expected);
-}
-
-function isValidBasicAuth(authorization) {
-  // "Basic" per RFC 7235 is a case-insensitive scheme token; only the
-  // credentials themselves (after the space) are compared byte-for-byte.
-  const spaceIndex = authorization.indexOf(" ");
-  if (
-    spaceIndex === -1 ||
-    authorization.slice(0, spaceIndex).toLowerCase() !== "basic"
-  ) {
-    return false;
-  }
-
-  return constantTimeEquals(
-    authorization.slice(spaceIndex + 1),
-    expectedCredentials,
-  );
 }
 
 // CloudFront Functions' crypto module has no timingSafeEqual, so this

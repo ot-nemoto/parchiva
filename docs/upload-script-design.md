@@ -58,7 +58,7 @@
    - 発行された`uploadUrl`へ`curl -s -o /dev/null -w "%{http_code}" -T <PDFパス> -H "Content-Type: application/pdf"`のようにHTTPステータスコードを明示的に取得する(README記載の素の`curl -T`はエラー時も終了コード0を返すため、そのままでは失敗を検知できない)
    - ステータスコードが200系でない場合はエラー内容を表示して終了(exit code 3)
 4. **確認(ポーリング)**
-   - Web(CloudFront・Basic認証)経由ではなく、CLIで完結させるため`aws s3api get-object`で`manifest.json`を直接取得してポーリングする(READMEのトラブルシューティングと同じ`aws s3api list-buckets --query "Buckets[?starts_with(Name, 'parchiva-data-')].Name"`でバケット名を都度取得)
+   - Web(CloudFront・ログインが必要)経由ではなく、CLIで完結させるため`aws s3api get-object`で`manifest.json`を直接取得してポーリングする(READMEのトラブルシューティングと同じ`aws s3api list-buckets --query "Buckets[?starts_with(Name, 'parchiva-data-')].Name"`でバケット名を都度取得)
    - 対象`id`のエントリが`confirmed`になるまで待つ。最大30秒、1秒間隔でリトライ
    - タイムアウトしても失敗扱いにはしない(アップロード自体は成功しているため)。「反映待ちの可能性があります、後ほど手動で確認してください」という警告を表示して正常終了(exit code 0)
 5. **結果表示**
@@ -69,7 +69,7 @@
 
 ### 1. 確認ステップを自動ポーリングするか
 
-- **する。ただしWeb(CloudFront・Basic認証)経由ではなくCLIベースで行う**。`aws s3api get-object`で`manifest.json`を直接取得するため、Basic認証情報は不要。他のステップ(presigned URL発行、確認)と同じくaws-cliの認証情報のみで完結する
+- **する。ただしWeb(CloudFront・ログインが必要)経由ではなくCLIベースで行う**。`aws s3api get-object`で`manifest.json`を直接取得するため、サイトへのログインは不要。他のステップ(presigned URL発行、確認)と同じくaws-cliの認証情報のみで完結する
 - タイムアウト時は失敗扱いにしない(処理フロー4参照)。`update-manifest`は通常数秒で確認するため、タイムアウトは稀なケース
 
 ### 2. `--tag`複数指定の実装方法

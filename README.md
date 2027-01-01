@@ -26,11 +26,9 @@ SITE_DOMAIN=$(aws cloudformation describe-stacks --stack-name parchiva-stack \
 - `parchiva-cicd-stack`自体を(初回セットアップ後に)変更した時(意図的に自動デプロイの対象外にしている。理由は[docs/cd-design.md](docs/cd-design.md)セクション2参照)
 - GitHub Actionsが使えない状況での緊急デプロイ
 
-これらのスタックはBasic認証の資格情報と管理者のメールアドレスも必要とする(`cdk/bin/parchiva.ts`が対象スタックに関わらず`ParchivaStack`を構築するため)。手動デプロイする場合は、リポジトリには一切コミットせず環境変数で渡す。
+これらのスタックは管理者のメールアドレスも必要とする(`cdk/bin/parchiva.ts`が対象スタックに関わらず`ParchivaStack`を構築するため)。手動デプロイする場合は、リポジトリには一切コミットせず環境変数で渡す。
 
 ```sh
-export BASIC_AUTH_USER="任意のユーザー名"
-export BASIC_AUTH_PASSWORD="任意のパスワード"
 export ADMIN_EMAIL="ログインできるメールアドレス"   # Amazon SES(ap-northeast-1)で確認済みのもの
 
 npm ci --prefix viewer   # 初回のみ
@@ -40,20 +38,6 @@ npx cdk deploy <スタック名>
 ```
 
 環境変数が未設定の場合、またはPDFビューアが未ビルド(`web/viewer/index.html`が無い)の場合、`cdk synth`/`cdk deploy`はエラーで停止する。
-
-Basic認証の資格情報を変更したい場合は`scripts/set-basic-auth.sh`で更新+再デプロイまで1コマンドで実行できる(GitHubのEnvironment `develop`のSecretsの更新→`workflow_dispatch`トリガー→完了まで待機、を行う)。
-
-```sh
-./scripts/set-basic-auth.sh "新しいユーザー名" "新しいパスワード"
-```
-
-再デプロイが完了すると古い資格情報は即座に無効になる(ブラウザで再度ログインが必要)。手動でやりたい場合は以下と同じ内容。
-
-```sh
-gh secret set BASIC_AUTH_USER --env develop --body "新しいユーザー名"
-gh secret set BASIC_AUTH_PASSWORD --env develop --body "新しいパスワード"
-gh workflow run ci.yml --ref develop
-```
 
 ## PDFをアップロードする
 
@@ -127,22 +111,20 @@ curl -sS -T ./document.pdf -H "Content-Type: application/pdf" "$UPLOAD_URL"
 
 `update-manifest` LambdaがS3イベントを契機に自動で`pending` → `confirmed`に更新する(通常は数秒以内)。
 
-サイト全体にログインが必要なため(下記「サイトへのアクセス」参照。Basic認証はメールでのログインへの切り替えが済むまで使える)、`curl`には`-u`で認証情報を渡す。
-
-> [!NOTE]
-> `$BASIC_AUTH_USER`/`$BASIC_AUTH_PASSWORD`はこのシェルで自分でexportする必要がある環境変数(GitHub Actionsの自動デプロイ導入後は、通常のデプロイ作業で毎回exportするわけではなくなったため、忘れていても不自然ではない)。値を忘れた場合は下記「Basic認証の資格情報を確認する」を参照。
+`manifest.json`をS3から直接取得して確かめる(サイト経由ではログインが必要なため)。
 
 ```sh
-curl -s -u "$BASIC_AUTH_USER:$BASIC_AUTH_PASSWORD" "https://$SITE_DOMAIN/manifest.json" | jq '.items[] | select(.id == "'"$(cat /tmp/upload-response.json | jq -r '.body | fromjson | .id')"'")'
+DATA_BUCKET=$(aws s3api list-buckets --query "Buckets[?starts_with(Name, 'parchiva-data-')].Name" --output text)
+aws s3 cp "s3://$DATA_BUCKET/manifest.json" - | jq '.items[] | select(.id == "'"$(cat /tmp/upload-response.json | jq -r '.body | fromjson | .id')"'")'
 ```
 
-`"status": "confirmed"`になっていればアップロード完了。サイトの一覧(`/`)にも表示される(ブラウザでは初回アクセス時にユーザー名/パスワードの入力を求められる)。
+`"status": "confirmed"`になっていればアップロード完了。サイトの一覧(`/`)にも表示される。
 
 ## PDFをブラウザで表示する
 
 サイトの一覧(`/`)で、各PDFの「別画面で開く」を押すと、新しいタブでPDFビューア(`/viewer/index.html?pdf=<PDFのURL>`)が開く。ページ送り(`←` `→`)・ズーム・自動ページ送りができる。
 
-PDFビューアは[ot-nemoto/pdf-viewer](https://github.com/ot-nemoto/pdf-viewer)を[viewer/](viewer/)に取り込んだもので、一覧と同じCloudFrontディストリビューション(同一オリジン)から配信される。そのため`objects/*`にCORSヘッダーは付けておらず、PDFの取得にもブラウザが記憶したBasic認証の資格情報がそのまま使われる。取り込み元との差分は[viewer/README.md](viewer/README.md)を参照。
+PDFビューアは[ot-nemoto/pdf-viewer](https://github.com/ot-nemoto/pdf-viewer)を[viewer/](viewer/)に取り込んだもので、一覧と同じCloudFrontディストリビューション(同一オリジン)から配信される。そのため`objects/*`にCORSヘッダーは付けておらず、PDFの取得にもログインのCookieがそのまま使われる。取り込み元との差分は[viewer/README.md](viewer/README.md)を参照。
 
 ローカルで動かす場合は`npm --prefix viewer run dev`(`http://localhost:5173/viewer/`)。テストは`npm run test:viewer`。
 
@@ -207,8 +189,6 @@ cat /tmp/thumbnail-response.json
 3. メールで届いたコードを入れて「ログイン」を押す。そのブラウザでは30日間ログインしたままになる
 
 ログインできるのは、GitHubのEnvironment `develop`のSecret `ADMIN_EMAIL`に設定した管理者だけ。変えるときは、新しいアドレスをAmazon SES(ap-northeast-1)で確認済みにしてからSecretを更新し、再デプロイする。前の管理者のログインは無効になる。
-
-メールでのログインへの切り替え([#170](https://github.com/ot-nemoto/parchiva/issues/170))が済むまでは、Basic認証でも入れる。`/basic-login`を開いて、ユーザー名とパスワードを入れる。この方法で入ったときは、ブラウザが資格情報を覚えているため「ログアウト」を押しても入れるままになる。ログアウトするには、ブラウザをすべて閉じる。忘れた場合はトラブルシューティングの「Basic認証の資格情報を確認する」を参照。
 
 **PDFのURL(`objects/*`)も認証無しでは開けない**。以前は認証を外していた([#53](https://github.com/ot-nemoto/parchiva/issues/53))が、PDFビューアを同一ドメインに取り込んだため再び掛けた([docs/pdf-distribution-design.md](docs/pdf-distribution-design.md)セクション11)。PDFのURLを誰かに共有する場合、相手もログインできる必要がある。後からアクセスを止めたい場合は、一覧の「削除」(上記「PDFを削除する」)で削除する。削除するとCloudFrontのキャッシュも無効化されるので、通常は数分以内に配信が止まる。
 
@@ -412,32 +392,3 @@ aws cloudwatch get-metric-statistics \
 | 60 | 1分 | 15日 |
 | 300 | 5分 | 63日 |
 | 3600 | 1時間 | 455日(約15ヶ月) |
-
-### Basic認証の資格情報を確認する
-
-`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`をexportしたシェルを閉じてしまった場合など、資格情報を忘れたときは`scripts/get-basic-auth.sh`で取得できる(平文でどこにも保存されていないため、デプロイ済みのCloudFront Function本体から復元するこの方法以外に確認する手段は無い)。
-
-```sh
-./scripts/get-basic-auth.sh
-```
-
-`export BASIC_AUTH_USER="..."`/`export BASIC_AUTH_PASSWORD="..."`の形式で標準出力に出る。シェルにそのまま反映したい場合:
-
-```sh
-eval "$(./scripts/get-basic-auth.sh)"
-```
-
-手動でやりたい場合は以下と同じ内容。
-
-```sh
-aws cloudfront get-function --name parchiva-viewer-auth --stage LIVE /tmp/basic-auth-function.js > /dev/null
-grep -o 'expectedCredentials = "[^"]*"' /tmp/basic-auth-function.js
-```
-
-出力される`"..."`内の文字列がbase64値。これを復元する。
-
-```sh
-echo "<上記のbase64値>" | base64 -d
-```
-
-`ユーザー名:パスワード`の形式で復元される。
