@@ -4,6 +4,8 @@ import {
   MAX_DESCRIPTION_LENGTH,
   MAX_TITLE_LENGTH,
   postJson,
+  redirectToLogin,
+  setUpLogoutButton,
   toDownloadFilename,
 } from "./common.js";
 import { createTagInput } from "./tag-input.js";
@@ -20,6 +22,10 @@ const ATTRIBUTE_LABELS = {
 /** Fetches manifest.json and returns its raw items array (any status) - callers filter as needed. */
 async function fetchManifestItems() {
   const response = await fetch("/manifest.json", { cache: "no-store" });
+  if (response.status === 401) {
+    // Reachable when the browser shows its cached copy of this page.
+    redirectToLogin();
+  }
   if (!response.ok) {
     throw new Error(`manifest.json fetch failed: ${response.status}`);
   }
@@ -31,6 +37,8 @@ async function fetchManifestItems() {
 }
 
 async function main() {
+  setUpLogoutButton();
+
   const list = document.getElementById("list");
   const status = document.getElementById("status");
 

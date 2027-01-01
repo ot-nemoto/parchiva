@@ -2,6 +2,7 @@ import {
   buildPdfViewerUrl,
   MAX_DESCRIPTION_LENGTH,
   postJson,
+  setUpLogoutButton,
   toDownloadFilename,
 } from "./common.js";
 import { createTagInput } from "./tag-input.js";
@@ -11,6 +12,8 @@ import { createTagInput } from "./tag-input.js";
 // roughly the same amount of time to show up before giving up on polling.
 const POLL_ATTEMPTS = 30;
 const POLL_INTERVAL_MS = 1000;
+
+setUpLogoutButton();
 
 const fileInput = document.getElementById("file");
 const fileDrop = document.getElementById("fileDrop");

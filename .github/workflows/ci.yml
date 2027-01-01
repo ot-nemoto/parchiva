@@ -55,6 +55,7 @@ jobs:
         env:
           BASIC_AUTH_USER: ci
           BASIC_AUTH_PASSWORD: ci-dummy
+          ADMIN_EMAIL: ci@example.com
 
   deploy:
     needs: test
@@ -97,3 +98,4 @@ jobs:
         env:
           BASIC_AUTH_USER: ${{ secrets.BASIC_AUTH_USER }}
           BASIC_AUTH_PASSWORD: ${{ secrets.BASIC_AUTH_PASSWORD }}
+          ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}

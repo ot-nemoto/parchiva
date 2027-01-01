@@ -252,6 +252,6 @@ repo/
 - ビューアは一覧と同じCloudFrontディストリビューションから配信されるため、`objects/*`の取得は同一オリジンになる。そのためセクション10で追加した`objects/*`のCORS Response Headers Policyと、OPTIONSプリフライトに応答するCloudFront Functionは廃止した(`objects/*`はデフォルトのGET/HEADのみ)
 - Data BucketのS3ネイティブCORS(ブラウザからpresigned URLへのPUT用、セクション6)はアップロード用で別物のため維持する
 - **`objects/*`にBasic認証を掛け直した**(セクション10を撤回)。外していた理由は別ドメインのビューアからの`fetch`のためだけで、同一オリジンになった今は、ビューアの`fetch`・サムネイルの`<img>`・ダウンロードリンクのいずれにもブラウザが記憶したBasic認証の資格情報が付くため不要になった。これでセクション10のトレードオフ(URLを知っていれば誰でも期限なくアクセスできる)も解消される。代わりに、PDFのURLを第三者に共有する場合は相手にも資格情報が必要になる
-- Basic認証は`viewer-request`で検証するため、CloudFrontにキャッシュ済み(365日)のPDFでも毎回認証される
+- 認証(現在は[メールでのログイン](login-design.md)に切り替え中)は`viewer-request`で検証するため、CloudFrontにキャッシュ済み(365日)のPDFでも毎回認証される
 - ビルド・デプロイ: `viewer/`をViteでビルドし、出力を`web/viewer/`(gitignore対象)に置く。既存の`web/`の`BucketDeployment`がそのままアップロード・invalidationする。未ビルドのままデプロイすると「別画面で開く」が404になる(かつ既存のビューアがpruneで消える)ため、CDKの合成時に`web/viewer/index.html`の存在を検査し、無ければエラーにする
 - 同一オリジンのPDFは確認ダイアログ(第三者が作ったリンクで任意のPDFを開かせないためのもの)を出さずに開く。別オリジンのURLを`?pdf=`に渡した場合は従来どおり確認ダイアログを出す(CORSが無いと読めない点も従来どおり)

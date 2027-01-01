@@ -21,7 +21,7 @@ npm run check
 npm run test:viewer
 npm run build:viewer   # これがないと、npm test の CDK のテストが失敗する
 npm test
-BASIC_AUTH_USER=ci BASIC_AUTH_PASSWORD=ci-dummy npx cdk synth --all --quiet   # ダミーの値で、CDK の合成だけを確かめる
+BASIC_AUTH_USER=ci BASIC_AUTH_PASSWORD=ci-dummy ADMIN_EMAIL=ci@example.com npx cdk synth --all --quiet   # ダミーの値で、CDK の合成だけを確かめる
 ```
 
 - コメントから起動したときは `npx cdk` を実行できないので、合成の確認は CI の結果で確かめる。
@@ -45,7 +45,7 @@ BASIC_AUTH_USER=ci BASIC_AUTH_PASSWORD=ci-dummy npx cdk synth --all --quiet   # 
 
 ### 守ること
 
-- Basic 認証の値・AWS のアカウント ID・トークンを、コード・資料・Issue・PR に書かない。
+- Basic 認証の値・管理者のメールアドレス・AWS のアカウント ID・トークンを、コード・資料・Issue・PR に書かない。
 
 ### ルールのファイルの扱い
 

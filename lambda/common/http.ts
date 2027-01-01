@@ -37,7 +37,7 @@ export function toErrorResponse(error: unknown): APIGatewayProxyResultV2 {
 /**
  * Validates a JSON POST request and returns its body as an object. Besides
  * plain input validation, the method / content-type / x-amz-content-sha256
- * checks are the CSRF defense for these Basic-Auth-protected, state-changing
+ * checks are the CSRF defense for these login-protected, state-changing
  * endpoints (see docs/delete-pdf-design.md decision 5): a cross-site page can't
  * send `content-type: application/json` (or a custom header) without a CORS
  * preflight, which these endpoints never approve (non-POST, including OPTIONS,
