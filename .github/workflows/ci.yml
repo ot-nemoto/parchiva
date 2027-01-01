@@ -78,16 +78,17 @@ jobs:
       - run: npm ci --prefix viewer
       # web/viewer/ is gitignored build output deployed with the rest of web/.
       - run: npm run build:viewer
-      # Third-party actions are pinned to a commit SHA.
-      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+      # Not aws-actions/configure-aws-credentials: it logs the role's unique ID,
+      # which the AWS account ID can be worked out from. This one masks that,
+      # and the account ID itself in the later steps.
+      - uses: ./.github/actions/aws-oidc
         with:
           # A secret, not a variable: the log prints this input, and only
-          # secrets are masked. mask-aws-account-id covers the later steps.
-          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
-          mask-aws-account-id: true
+          # secrets are masked.
+          role-arn: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
           # Must match PRIMARY_REGION in cdk/lib/config.ts - kept in sync by
           # hand, since this YAML has no way to import the TS constant.
-          aws-region: ap-northeast-1
+          region: ap-northeast-1
       # Hides the site's domain, which CDK prints as a stack output, since the
       # logs are readable by anyone once the repo is public. `shell: bash` turns
       # on pipefail, so a failed deploy still fails the step.
