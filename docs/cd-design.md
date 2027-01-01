@@ -62,6 +62,7 @@
 - OIDCプロバイダはこのスタックでは作成せず、既存のものをARNで参照する(`OidcProviderNative.fromOidcProviderArn`)。同じURLのプロバイダはAWSアカウントに1つしか作れず、同じアカウントの他プロジェクトのデプロイロールも使っているため、このスタックの削除に巻き込まれないようにする。当初は旧`pdf-archive-cicd-stack`で作成していた
 - `Role`に上記の信頼ポリシー・ポリシーを設定
 - `CfnOutput`でロールARNを出力し、GitHubのEnvironment `develop`のSecret `AWS_DEPLOY_ROLE_ARN`に設定する。認証情報ではないがAWSのアカウントIDを含み、Repository variablesの値は実行ログにそのまま出るため、自動で伏せられるSecretsを使う
+- ロールの引き受けは、自前のアクション([.github/actions/aws-oidc](../.github/actions/aws-oidc/action.yml))で行う。よく使われる`aws-actions/configure-aws-credentials`は、ロールの一意なID(`AROA…`)をログに出し、そこからAWSのアカウントIDを割り出せるため使わない。自前のアクションは、認証情報・ロールのID・ARN・アカウントIDを伏せてから環境変数に入れる
 
 ## 3. 管理者のメールアドレスの渡し方
 
@@ -154,13 +155,12 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - uses: aws-actions/configure-aws-credentials@<コミットのSHA>   # 外部のアクションはSHAで固定する
+      - uses: ./.github/actions/aws-oidc
         with:
-          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
-          mask-aws-account-id: true   # この後のログで、AWSのアカウントIDを伏せる
+          role-arn: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
           # cdk/lib/config.ts の PRIMARY_REGION と手動で一致させること(YAML側
           # からTSの定数を直接参照する手段は無いため、変更時は両方を更新する)
-          aws-region: ap-northeast-1
+          region: ap-northeast-1
       # ログにサイトのドメインを出さない。shell: bash でpipefailが有効になり、
       # デプロイの失敗はこれまでどおりジョブの失敗になる
       - run: npx cdk deploy parchiva-stack --require-approval never 2>&1 | sed -uE 's/[a-z0-9]+\.cloudfront\.net/***.cloudfront.net/g'
