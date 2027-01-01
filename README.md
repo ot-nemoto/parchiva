@@ -1,11 +1,11 @@
-# xxxapp - PDF配信システム
+# parchiva - PDF配信システム
 
 約500MBまでのPDFをS3 + CloudFrontで配信する個人用アーカイブシステム。設計の詳細は[docs/pdf-distribution-design.md](docs/pdf-distribution-design.md)を参照。
 
-サイトのURLは[https://dpjn2ygf164gq.cloudfront.net/](https://dpjn2ygf164gq.cloudfront.net/)(独自ドメインは使わず、CloudFrontのデフォルトドメインで配信している)。Distributionを作り直すとこのドメインは変わる。このドキュメントではこのURLを「サイト」と呼ぶ。シェルで使う場合は、次のコマンドで最新の値を`SITE_DOMAIN`に入れる。
+サイトのURLは[https://d13u64rvqzuwyg.cloudfront.net/](https://d13u64rvqzuwyg.cloudfront.net/)(独自ドメインは使わず、CloudFrontのデフォルトドメインで配信している)。Distributionを作り直すとこのドメインは変わる。このドキュメントではこのURLを「サイト」と呼ぶ。シェルで使う場合は、次のコマンドで最新の値を`SITE_DOMAIN`に入れる。
 
 ```sh
-SITE_DOMAIN=$(aws cloudformation describe-stacks --stack-name pdf-archive-stack \
+SITE_DOMAIN=$(aws cloudformation describe-stacks --stack-name parchiva-stack \
   --query "Stacks[0].Outputs[?OutputKey=='DistributionDomainName'].OutputValue" --output text)
 ```
 
@@ -18,19 +18,18 @@ SITE_DOMAIN=$(aws cloudformation describe-stacks --stack-name pdf-archive-stack 
 
 ## デプロイする
 
-`pdf-archive-stack`(PDF配信本体)の通常の更新は、`develop`ブランチへのマージを契機にGitHub Actions([.github/workflows/ci.yml](.github/workflows/ci.yml))が自動で`cdk deploy`する。手元で手動デプロイする必要は無い。設計の詳細は[docs/cd-design.md](docs/cd-design.md)を参照。
+`parchiva-stack`(PDF配信本体)の通常の更新は、`develop`ブランチへのマージを契機にGitHub Actions([.github/workflows/ci.yml](.github/workflows/ci.yml))が自動で`cdk deploy`する。`master`へのマージ(リリース)では、タグとReleaseだけを作り、デプロイはしない(`master`のデプロイ先は未定)。手元で手動デプロイする必要は無い。設計の詳細は[docs/cd-design.md](docs/cd-design.md)を参照。
 
 手動での`cdk deploy`が必要になるのは以下のケースのみ:
 
-- **初回セットアップ時**: `pdf-archive-cicd-stack`(GitHub Actionsが使うOIDCプロバイダ・IAMロール)自体がまだ存在せず、GitHub Actionsがまだ何もデプロイできない状態のため、最初の1回は必ず手動で`cdk deploy pdf-archive-cicd-stack`を実行し、出力される`DeployRoleArn`をGitHub Repository variable `AWS_DEPLOY_ROLE_ARN`に設定する必要がある
-- `pdf-archive-cicd-stack`自体を(初回セットアップ後に)変更した時(意図的に自動デプロイの対象外にしている。理由は[docs/cd-design.md](docs/cd-design.md)セクション2参照)
+- **初回セットアップ時**: `parchiva-cicd-stack`(GitHub Actionsが使うIAMロール)自体がまだ存在せず、GitHub Actionsがまだ何もデプロイできない状態のため、最初の1回は必ず手動で`cdk deploy parchiva-cicd-stack`を実行し、出力される`DeployRoleArn`をGitHubのEnvironment `develop`のSecret `AWS_DEPLOY_ROLE_ARN`に設定する必要がある(Environmentを使えるブランチは`develop`だけに絞る)。GitHub用のOIDCプロバイダ(`token.actions.githubusercontent.com`)はAWSアカウントで共用するものを参照するだけなので、無い場合は先に作成しておく
+- `parchiva-cicd-stack`自体を(初回セットアップ後に)変更した時(意図的に自動デプロイの対象外にしている。理由は[docs/cd-design.md](docs/cd-design.md)セクション2参照)
 - GitHub Actionsが使えない状況での緊急デプロイ
 
-これらのスタックはBasic認証の資格情報も必要とする(`cdk/bin/pdf-archive.ts`が対象スタックに関わらず`PdfArchiveStack`を構築するため)。手動デプロイする場合は、リポジトリには一切コミットせず環境変数で渡す。
+これらのスタックは管理者のメールアドレスも必要とする(`cdk/bin/parchiva.ts`が対象スタックに関わらず`ParchivaStack`を構築するため)。手動デプロイする場合は、リポジトリには一切コミットせず環境変数で渡す。
 
 ```sh
-export BASIC_AUTH_USER="任意のユーザー名"
-export BASIC_AUTH_PASSWORD="任意のパスワード"
+export ADMIN_EMAIL="ログインできるメールアドレス"   # Amazon SES(ap-northeast-1)で確認済みのもの
 
 npm ci --prefix viewer   # 初回のみ
 npm run build:viewer     # PDFビューア(viewer/)を web/viewer/ にビルドする
@@ -40,25 +39,11 @@ npx cdk deploy <スタック名>
 
 環境変数が未設定の場合、またはPDFビューアが未ビルド(`web/viewer/index.html`が無い)の場合、`cdk synth`/`cdk deploy`はエラーで停止する。
 
-Basic認証の資格情報を変更したい場合は`scripts/set-basic-auth.sh`で更新+再デプロイまで1コマンドで実行できる(GitHub Secretsの更新→`workflow_dispatch`トリガー→完了まで待機、を行う)。
-
-```sh
-./scripts/set-basic-auth.sh "新しいユーザー名" "新しいパスワード"
-```
-
-再デプロイが完了すると古い資格情報は即座に無効になる(ブラウザで再度ログインが必要)。手動でやりたい場合は以下と同じ内容。
-
-```sh
-gh secret set BASIC_AUTH_USER --body "新しいユーザー名"
-gh secret set BASIC_AUTH_PASSWORD --body "新しいパスワード"
-gh workflow run ci.yml --ref develop
-```
-
 ## PDFをアップロードする
 
 ### Web UIから
 
-サイトの`/upload.html`からアップロードできる(サイト全体と同じBasic認証で保護されている)。ファイル・タイトルを入力して「アップロード」を押すだけで、presigned URL発行→アップロード→反映確認までブラウザ側で行う。
+サイトの`/upload.html`からアップロードできる(サイト全体と同じくログインが必要)。ファイル・タイトルを入力して「アップロード」を押すだけで、presigned URL発行→アップロード→反映確認までブラウザ側で行う。
 
 カテゴリ・公開日は現時点でWeb UIには無い(タグ・説明のみ)。設定したい場合は後述のCLIか、「登録済みのタイトル・属性を修正したい」の手動編集を使う。設計の詳細は[docs/upload-ui-design.md](docs/upload-ui-design.md)を参照。
 
@@ -90,7 +75,7 @@ gh workflow run ci.yml --ref develop
 
 ```sh
 aws lambda invoke \
-  --function-name pdf-archive-issue-upload-url \
+  --function-name parchiva-issue-upload-url \
   --cli-binary-format raw-in-base64-out \
   --payload "$(jq -n --arg body '{"title":"タイトル","attributes":{"category":"分類","tags":["タグ1","タグ2"],"description":"説明文","publishedDate":"2026-01-01"}}' '{body: $body, isBase64Encoded: false}')" \
   /tmp/upload-response.json
@@ -126,22 +111,20 @@ curl -sS -T ./document.pdf -H "Content-Type: application/pdf" "$UPLOAD_URL"
 
 `update-manifest` LambdaがS3イベントを契機に自動で`pending` → `confirmed`に更新する(通常は数秒以内)。
 
-サイト全体にBasic認証を掛けているため(下記「サイトへのアクセス」参照)、`curl`には`-u`で認証情報を渡す。
-
-> [!NOTE]
-> `$BASIC_AUTH_USER`/`$BASIC_AUTH_PASSWORD`はこのシェルで自分でexportする必要がある環境変数(GitHub Actionsの自動デプロイ導入後は、通常のデプロイ作業で毎回exportするわけではなくなったため、忘れていても不自然ではない)。値を忘れた場合は下記「Basic認証の資格情報を確認する」を参照。
+`manifest.json`をS3から直接取得して確かめる(サイト経由ではログインが必要なため)。
 
 ```sh
-curl -s -u "$BASIC_AUTH_USER:$BASIC_AUTH_PASSWORD" "https://$SITE_DOMAIN/manifest.json" | jq '.items[] | select(.id == "'"$(cat /tmp/upload-response.json | jq -r '.body | fromjson | .id')"'")'
+DATA_BUCKET=$(aws s3api list-buckets --query "Buckets[?starts_with(Name, 'parchiva-data-')].Name" --output text)
+aws s3 cp "s3://$DATA_BUCKET/manifest.json" - | jq '.items[] | select(.id == "'"$(cat /tmp/upload-response.json | jq -r '.body | fromjson | .id')"'")'
 ```
 
-`"status": "confirmed"`になっていればアップロード完了。サイトの一覧(`/`)にも表示される(ブラウザでは初回アクセス時にユーザー名/パスワードの入力を求められる)。
+`"status": "confirmed"`になっていればアップロード完了。サイトの一覧(`/`)にも表示される。
 
 ## PDFをブラウザで表示する
 
 サイトの一覧(`/`)で、各PDFの「別画面で開く」を押すと、新しいタブでPDFビューア(`/viewer/index.html?pdf=<PDFのURL>`)が開く。ページ送り(`←` `→`)・ズーム・自動ページ送りができる。
 
-PDFビューアは[ot-nemoto/pdf-viewer](https://github.com/ot-nemoto/pdf-viewer)を[viewer/](viewer/)に取り込んだもので、一覧と同じCloudFrontディストリビューション(同一オリジン)から配信される。そのため`objects/*`にCORSヘッダーは付けておらず、PDFの取得にもブラウザが記憶したBasic認証の資格情報がそのまま使われる。取り込み元との差分は[viewer/README.md](viewer/README.md)を参照。
+PDFビューアは[ot-nemoto/pdf-viewer](https://github.com/ot-nemoto/pdf-viewer)を[viewer/](viewer/)に取り込んだもので、一覧と同じCloudFrontディストリビューション(同一オリジン)から配信される。そのため`objects/*`にCORSヘッダーは付けておらず、PDFの取得にもログインのCookieがそのまま使われる。取り込み元との差分は[viewer/README.md](viewer/README.md)を参照。
 
 ローカルで動かす場合は`npm --prefix viewer run dev`(`http://localhost:5173/viewer/`)。テストは`npm run test:viewer`。
 
@@ -164,7 +147,7 @@ PDFビューアは[ot-nemoto/pdf-viewer](https://github.com/ot-nemoto/pdf-viewer
 2. CloudFrontのキャッシュ(`objects/*`は365日キャッシュ)を無効化する。通常は数分以内に配信が止まる
 3. `manifest.json`からエントリを削除する
 
-**削除は取り消せない**(S3のバージョニングは有効にしていない)。一覧に表示されるのは`confirmed`のPDFだけで、`confirmed`のPDFしか削除できない。設計の詳細は[docs/delete-pdf-design.md](docs/delete-pdf-design.md)を参照。
+**画面から削除を取り消すことはできない**。30日以内なら、AWS CLIで復元できる(トラブルシューティングの「削除したPDFを元に戻す」参照)。一覧に表示されるのは`confirmed`のPDFだけで、`confirmed`のPDFしか削除できない。設計の詳細は[docs/delete-pdf-design.md](docs/delete-pdf-design.md)を参照。
 
 途中で失敗した場合は、画面に失敗の旨が表示され、そのPDFは一覧に残る。もう一度「削除」を押せば、済んでいるステップも含めて安全にやり直される。
 
@@ -179,7 +162,7 @@ PDFをアップロードすると、1ページ目のサムネイル画像(JPEG)�
 **1. サムネイルが無い`confirmed`エントリのidを確認する**
 
 ```sh
-DATA_BUCKET=$(aws s3api list-buckets --query "Buckets[?starts_with(Name, 'pdf-archive-data-')].Name" --output text)
+DATA_BUCKET=$(aws s3api list-buckets --query "Buckets[?starts_with(Name, 'parchiva-data-')].Name" --output text)
 aws s3api get-object --bucket "$DATA_BUCKET" --key manifest.json /tmp/manifest.json >/dev/null
 jq -r '.items[] | select(.status == "confirmed" and (.thumbnailKey | not)) | "\(.id)\t\(.title)"' /tmp/manifest.json
 ```
@@ -187,7 +170,7 @@ jq -r '.items[] | select(.status == "confirmed" and (.thumbnailKey | not)) | "\(
 **2. 1件ずつ手動invokeする**
 
 ```sh
-aws lambda invoke --function-name pdf-archive-generate-thumbnail \
+aws lambda invoke --function-name parchiva-generate-thumbnail \
   --cli-binary-format raw-in-base64-out \
   --payload '{"id":"<対象のid>"}' /tmp/thumbnail-response.json
 cat /tmp/thumbnail-response.json
@@ -199,9 +182,29 @@ cat /tmp/thumbnail-response.json
 
 ## サイトへのアクセス
 
-サイト全体(Web一覧`/`・PDFビューア`/viewer/*`・`manifest.json`・PDF本体とサムネイル`objects/*`・`/api/*`)にBasic認証が掛かっている(CloudFront Functionで検証)。ブラウザでは初回のみ入力を求められ、以降はブラウザが認証情報を記憶する(ブラウザを閉じるまでなど。詳細は#21のコメント参照)。認証情報はGitHub Secrets(`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`)で管理している。忘れた場合はトラブルシューティングの「Basic認証の資格情報を確認する」を参照。
+サイト全体(Web一覧`/`・PDFビューア`/viewer/*`・`manifest.json`・PDF本体とサムネイル`objects/*`・`/api/*`)にログインが必要(CloudFront Functionで検証)。設計は[docs/login-design.md](docs/login-design.md)を参照。
 
-**PDFのURL(`objects/*`)も認証無しでは開けない**。以前は認証を外していた([#53](https://github.com/ot-nemoto/xxxapp/issues/53))が、PDFビューアを同一ドメインに取り込んだため再び掛けた([docs/pdf-distribution-design.md](docs/pdf-distribution-design.md)セクション11)。PDFのURLを誰かに共有する場合、相手にもBasic認証の資格情報が必要になる。後からアクセスを止めたい場合は、一覧の「削除」(上記「PDFを削除する」)で削除する。削除するとCloudFrontのキャッシュも無効化されるので、通常は数分以内に配信が止まる。
+1. サイトを開くと、ログイン画面に移る
+2. 管理者のメールアドレスを入れて「確認コードを送る」を押す
+3. メールで届いたコードを入れて「ログイン」を押す。そのブラウザでは30日間ログインしたままになる
+
+ログインできるのは、GitHubのEnvironment `develop`のSecret `ADMIN_EMAIL`に設定した管理者だけ。変えるときは、新しいアドレスをAmazon SES(ap-northeast-1)で確認済みにしてからSecretを更新し、再デプロイする。前の管理者のログインは無効になる。
+
+**PDFのURL(`objects/*`)も認証無しでは開けない**。以前は認証を外していた([#53](https://github.com/ot-nemoto/parchiva/issues/53))が、PDFビューアを同一ドメインに取り込んだため再び掛けた([docs/pdf-distribution-design.md](docs/pdf-distribution-design.md)セクション11)。PDFのURLを誰かに共有する場合、相手もログインできる必要がある。後からアクセスを止めたい場合は、一覧の「削除」(上記「PDFを削除する」)で削除する。削除するとCloudFrontのキャッシュも無効化されるので、通常は数分以内に配信が止まる。
+
+## 開発の進め方
+
+変更は、GitHubのIssueから始めて`develop`宛てのPRで取り込む。Claude Codeが従う開発ルールは[.claude/](.claude/)にあり、このリポジトリだけの決まりは[.claude/CLAUDE.md](.claude/CLAUDE.md)に書く。Issue・PRのコメントからClaudeに作業を頼むこともできる(下記「コメントからClaudeに頼む」)。
+
+## コメントからClaudeに頼む
+
+Issue・PRのコメント(Issueの本文・PRのレビューも含む)に`@claude`と書くと、GitHub Actions([.github/workflows/claude.yml](.github/workflows/claude.yml))の中でClaudeが作業する。AWSの認証は渡さないので、デプロイはしない。
+
+- **頼み方**: Issueに作業の内容を書き、コメントで`@claude この Issue を進めて`と頼む。Claudeは調査結果と方針をコメントして止まる(コードはまだ変えない)。方針でよければ`@claude 承認。進めて`とコメントすると、PRの作成・レビューと対応・CIの確認まで進み、最後に結果をまとめてコメントする。マージは人が行う(結果のまとめが付くまではマージしない)。
+- **PRができたあとの直し**: そのPRのコメントで`@claude`を付けて頼む。依頼はリポジトリ全体で1つずつ順に動き、前の依頼の途中で同じPRに次を頼むとエラーで止まることがあるので、前の依頼が終わってから、1回のコメントにまとめて頼む。
+- **動かせる人**: リポジトリの持ち主だけ(ほかの人のコメントでは動かない)。持ち主のアカウントでも、末尾に`Generated by [Claude Code]`が付いた文(手元のClaude Codeが投稿したもの)では動かない(AIどうしで呼び合わないため)。
+- **`@claude`の書き方**: `@claude`の前には空白を入れる(コメントの先頭ならなくてよい)。後ろには空白か、`.`・`,`・`!`・`?`・`;`・`:`のどれかを続ける。そうでないと`Check the mention`のステップがエラーになる。
+- **動かないとき**: [Actionsの画面(claude.yml)](https://github.com/ot-nemoto/parchiva/actions/workflows/claude.yml)で、コメントを書いた時刻の実行を見る。Claude自身のコメントでも灰色(Skipped)の実行が増えるので、赤・黄・緑の実行を先に見る。トークンの期限が切れていたら(赤の実行で、上の空白や同時の依頼が原因でないとき)、Claude Codeの入ったターミナルで`claude setup-token`を実行して新しいトークンを作り、リポジトリのSettings → Secrets and variables → Actionsで`CLAUDE_CODE_OAUTH_TOKEN`を更新する。トークンの値はチャット・Issueに貼らない。
 
 ## トラブルシューティング
 
@@ -214,7 +217,7 @@ presigned URLの有効期限は15分(`expiresIn: 900`)。期限切れ後にPUT�
 S3オブジェクト自体を再アップロードせずにメタデータだけ修正できる:
 
 ```sh
-DATA_BUCKET=$(aws s3api list-buckets --query "Buckets[?starts_with(Name, 'pdf-archive-data-')].Name" --output text)
+DATA_BUCKET=$(aws s3api list-buckets --query "Buckets[?starts_with(Name, 'parchiva-data-')].Name" --output text)
 KEY="objects/a1b2c3....pdf"  # 対象のkey
 
 aws s3api copy-object \
@@ -230,7 +233,7 @@ aws s3api copy-object \
 タイトル・タグ・説明は一覧の「編集」から変更できる(上記「タイトル・タグ・説明を編集する」)。カテゴリ・公開日など画面から変更できない属性の修正や、`manifest.json`自体の手直しは、`manifest.json`を直接編集する。1コマンドにまとめず、ステップごとに分けて実行すること(特に手順2はコマンド中の`<...>`を実際の値に書き換える必要があるため、まとめてコピペすると書き換えを忘れやすい)。
 
 ```sh
-DATA_BUCKET=$(aws s3api list-buckets --query "Buckets[?starts_with(Name, 'pdf-archive-data-')].Name" --output text)
+DATA_BUCKET=$(aws s3api list-buckets --query "Buckets[?starts_with(Name, 'parchiva-data-')].Name" --output text)
 ```
 
 **1. 対象のidを確認する**
@@ -273,6 +276,58 @@ aws s3api put-object --bucket "$DATA_BUCKET" --key manifest.json --body /tmp/man
 > [!NOTE]
 > `--if-match`により、他の書き込み(新規アップロード等)と競合した場合は失敗して上書き事故を防ぐ。412エラーで失敗した場合は手順1からやり直す(最新の内容とETagを再取得する)。
 
+### 削除したPDFを元に戻す
+
+データバケットはS3のバージョニングを有効にしているため、削除や上書きから30日以内なら元に戻せる。
+
+**1. 削除前の`manifest.json`を探す**
+
+更新日時の一覧から、削除する直前の版の`VersionId`を選ぶ(日時はUTC)。
+
+```sh
+DATA_BUCKET=$(aws s3api list-buckets --query "Buckets[?starts_with(Name, 'parchiva-data-')].Name" --output text)
+aws s3api list-object-versions --bucket "$DATA_BUCKET" --prefix manifest.json \
+  --query "Versions[].[LastModified,VersionId]" --output text | head -20
+```
+
+**2. 対象のidを確認する**
+
+`<VersionId>`を手順1の値に書き換えて実行する。
+
+```sh
+aws s3api get-object --bucket "$DATA_BUCKET" --key manifest.json --version-id "<VersionId>" /tmp/manifest-old.json > /dev/null
+jq -r '.items[] | "\(.id)\t\(.title)"' /tmp/manifest-old.json
+```
+
+**3. PDFとサムネイルを戻す**
+
+`<対象のid>`を書き換えて実行する。削除の印(削除マーカー)を取り除くと、元のファイルが再び有効になる。
+
+```sh
+ID="<対象のid>"
+for KEY in "objects/$ID.pdf" "objects/$ID-thumb.jpg"; do
+  MARKER=$(aws s3api list-object-versions --bucket "$DATA_BUCKET" --prefix "$KEY" \
+    --query "DeleteMarkers[?IsLatest].VersionId | [0]" --output text)
+  if [ "$MARKER" != "None" ]; then
+    aws s3api delete-object --bucket "$DATA_BUCKET" --key "$KEY" --version-id "$MARKER"
+  fi
+done
+aws s3 ls "s3://$DATA_BUCKET/objects/$ID"  # PDFとサムネイルが表示されればよい
+```
+
+**4. 一覧に戻す**
+
+削除前の情報を、現在の`manifest.json`に書き足す。古い`manifest.json`で丸ごと上書きすると、その後の登録や編集が失われるので注意する。
+
+```sh
+ETAG=$(aws s3api get-object --bucket "$DATA_BUCKET" --key manifest.json /tmp/manifest.json --query ETag --output text)
+jq --arg id "$ID" --slurpfile old /tmp/manifest-old.json '
+  if any(.items[]; .id == $id) then .
+  else .items += [$old[0].items[] | select(.id == $id)] end
+' /tmp/manifest.json > /tmp/manifest-updated.json
+aws s3api put-object --bucket "$DATA_BUCKET" --key manifest.json --body /tmp/manifest-updated.json --content-type application/json --if-match "$ETAG"
+```
+
 ### アップロードしたのに`pending`のまま`confirmed`にならない
 
 通常は数秒で`update-manifest`が確認する。しばらく待っても変わらない場合は、DLQを確認する。
@@ -283,11 +338,11 @@ aws s3api put-object --bucket "$DATA_BUCKET" --key manifest.json --body /tmp/man
 
 ```sh
 UPDATE_MANIFEST_DLQ_URL=$(aws cloudformation describe-stack-resources \
-  --stack-name pdf-archive-stack \
+  --stack-name parchiva-stack \
   --query "StackResources[?starts_with(LogicalResourceId, 'UpdateManifestDlq')].PhysicalResourceId" \
   --output text)
 GENERATE_THUMBNAIL_DLQ_URL=$(aws cloudformation describe-stack-resources \
-  --stack-name pdf-archive-stack \
+  --stack-name parchiva-stack \
   --query "StackResources[?starts_with(LogicalResourceId, 'GenerateThumbnailDlq')].PhysicalResourceId" \
   --output text)
 
@@ -306,7 +361,7 @@ aws sqs receive-message --queue-url "$UPDATE_MANIFEST_DLQ_URL" --max-number-of-m
 `update-manifest`が取りこぼした`pending`エントリ(24時間超過)の自己修復・削除は自動実行されないため、必要なときに手動で実行する。
 
 ```sh
-aws lambda invoke --function-name pdf-archive-cleanup-pending /tmp/cleanup-response.json
+aws lambda invoke --function-name parchiva-cleanup-pending /tmp/cleanup-response.json
 cat /tmp/cleanup-response.json
 ```
 
@@ -317,7 +372,7 @@ cat /tmp/cleanup-response.json
 CloudFrontは`Requests`/`4xxErrorRate`等のメトリクスを追加費用なしでCloudWatchに自動送信している。CloudFrontはグローバルサービスのため、メトリクスは常に`us-east-1`リージョンで確認する。
 
 ```sh
-DIST_ID=$(aws ssm get-parameter --name /pdf-archive/distribution-id --query Parameter.Value --output text)
+DIST_ID=$(aws ssm get-parameter --name /parchiva/distribution-id --query Parameter.Value --output text)
 
 aws cloudwatch get-metric-statistics \
   --region us-east-1 \
@@ -330,39 +385,10 @@ aws cloudwatch get-metric-statistics \
   --statistics Sum
 ```
 
-`--metric-name`は`4xxErrorRate`(Basic認証失敗の割合の目安)や`BytesDownloaded`にも変更できる。`--period`(秒)を大きくするほど長期間を遡れるが、これはCloudWatch共通の仕様で粒度ごとに保持期間の上限が決まっている。
+`--metric-name`は`4xxErrorRate`(未ログインの割合の目安)や`BytesDownloaded`にも変更できる。`--period`(秒)を大きくするほど長期間を遡れるが、これはCloudWatch共通の仕様で粒度ごとに保持期間の上限が決まっている。
 
 | `--period` | 粒度 | 保持期間 |
 |---|---|---|
 | 60 | 1分 | 15日 |
 | 300 | 5分 | 63日 |
 | 3600 | 1時間 | 455日(約15ヶ月) |
-
-### Basic認証の資格情報を確認する
-
-`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`をexportしたシェルを閉じてしまった場合など、資格情報を忘れたときは`scripts/get-basic-auth.sh`で取得できる(平文でどこにも保存されていないため、デプロイ済みのCloudFront Function本体から復元するこの方法以外に確認する手段は無い)。
-
-```sh
-./scripts/get-basic-auth.sh
-```
-
-`export BASIC_AUTH_USER="..."`/`export BASIC_AUTH_PASSWORD="..."`の形式で標準出力に出る。シェルにそのまま反映したい場合:
-
-```sh
-eval "$(./scripts/get-basic-auth.sh)"
-```
-
-手動でやりたい場合は以下と同じ内容。
-
-```sh
-aws cloudfront get-function --name pdf-archive-basic-auth --stage LIVE /tmp/basic-auth-function.js > /dev/null
-grep -o 'expectedCredentials = "[^"]*"' /tmp/basic-auth-function.js
-```
-
-出力される`"..."`内の文字列がbase64値。これを復元する。
-
-```sh
-echo "<上記のbase64値>" | base64 -d
-```
-
-`ユーザー名:パスワード`の形式で復元される。

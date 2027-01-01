@@ -66,7 +66,38 @@ export async function postJson(path, payload) {
     body: requestBody,
   });
   const body = await response.json().catch(() => ({}));
+  if (response.status === 401 && !body.message) {
+    // The login ran out. Say so rather than jumping to the login page, which
+    // would throw away whatever has been typed into the page's form.
+    body.message =
+      "ログインの期限が切れています。別のタブでこのサイトを開いてログインしてください";
+  }
   return { ok: response.ok, status: response.status, body };
+}
+
+/** Opens the login page, which comes back to the current page afterwards. */
+export function redirectToLogin() {
+  const next = location.pathname + location.search;
+  location.replace(`/login.html?next=${encodeURIComponent(next)}`);
+}
+
+/** Wires up the header's logout button. */
+export function setUpLogoutButton() {
+  const button = document.getElementById("logoutBtn");
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      const { ok } = await postJson("/auth/logout", {});
+      if (ok) {
+        location.replace("/login.html");
+        return;
+      }
+    } catch (error) {
+      console.error(error);
+    }
+    button.disabled = false;
+    alert("ログアウトに失敗しました。もう一度お試しください。");
+  });
 }
 
 // Mirrors of the server-side limits in lambda/common/validation.ts (used for

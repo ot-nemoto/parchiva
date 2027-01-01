@@ -1,6 +1,6 @@
 # PDFサムネイル再取得機能 設計
 
-[docs/pdf-thumbnail-design.md](pdf-thumbnail-design.md)([#27](https://github.com/ot-nemoto/xxxapp/issues/27)/[#82](https://github.com/ot-nemoto/xxxapp/issues/82)/[#83](https://github.com/ot-nemoto/xxxapp/pull/83))で自動生成に対応したが、サムネイルを直し忘れなく・手軽に取り直す手段が無い。現状唯一の手段は決定事項8のCLI手動invoke(`aws lambda invoke ...`)のみで、単発の取り直しにはやや重い。
+[docs/pdf-thumbnail-design.md](pdf-thumbnail-design.md)([#27](https://github.com/ot-nemoto/parchiva/issues/27)/[#82](https://github.com/ot-nemoto/parchiva/issues/82)/[#83](https://github.com/ot-nemoto/parchiva/pull/83))で自動生成に対応したが、サムネイルを直し忘れなく・手軽に取り直す手段が無い。現状唯一の手段は決定事項8のCLI手動invoke(`aws lambda invoke ...`)のみで、単発の取り直しにはやや重い。
 
 想定するきっかけ:
 
@@ -125,7 +125,7 @@ flowchart LR
 
 - `lambda/update-metadata/handler.test.ts`: `regenerateThumbnail: true`のみを指定した場合に`generate-thumbnail`が`{id, force: true}`で非同期invokeされること、`title`等と同時指定でも両方が反映されること、`regenerateThumbnail`が`true`以外(`false`・文字列等)は400になること、`title`/`tags`/`description`/`regenerateThumbnail`のいずれも無ければ400のままであること、404/409の場合はinvokeされないこと、invoke失敗(モック)がハンドラ自体を失敗させないことを偽Lambdaクライアントで検証する
 - `lambda/generate-thumbnail/handler.test.ts`: `force: true`で既に`thumbnailKey`があってもスキップされず再生成されること、`force`無しでは従来通りスキップされること(既存テストの回帰)、既存の`thumbnailKey`を上書きした場合のみCloudFront invalidationが呼ばれること(`thumbnailKey`が未設定だった初回生成では`force`でも呼ばれないこと)、invalidation失敗時はthrowされる(DLQ対象になる)こと、`force`でも他のチェック(存在しない・`pending`・`key`不一致)は変わらず効くことを検証する
-- `cdk/test/pdf-archive-stack.test.ts`: `generate-thumbnail`の権限に`cloudfront:CreateInvalidation`(スコープ確認)と`ssm:GetParameter`(対象パラメータの確認)が追加されたこと(既存の「no CloudFront/SSM access」テストの更新)、`s3:DeleteObject`は引き続き持たないこと、`update-metadata`が`generate-thumbnail`への`lambda:InvokeFunction`を持つこと。**既存の「update-manifest is granted lambda:InvokeFunction on generate-thumbnail only...」テスト(`update-manifest`以外の全ポリシーに`lambda:Invoke*`が無いことを確認している)は、`update-metadata`もこの権限を持つようになるため、「`update-manifest`と`update-metadata`の2つだけが持つ」に更新する**(更新し忘れるとこのPRで既存テストが落ちる)
+- `cdk/test/parchiva-stack.test.ts`: `generate-thumbnail`の権限に`cloudfront:CreateInvalidation`(スコープ確認)と`ssm:GetParameter`(対象パラメータの確認)が追加されたこと(既存の「no CloudFront/SSM access」テストの更新)、`s3:DeleteObject`は引き続き持たないこと、`update-metadata`が`generate-thumbnail`への`lambda:InvokeFunction`を持つこと。**既存の「update-manifest is granted lambda:InvokeFunction on generate-thumbnail only...」テスト(`update-manifest`以外の全ポリシーに`lambda:Invoke*`が無いことを確認している)は、`update-metadata`もこの権限を持つようになるため、「`update-manifest`と`update-metadata`の2つだけが持つ」に更新する**(更新し忘れるとこのPRで既存テストが落ちる)
 - 実機確認: 一覧から「サムネイルを再取得」を押して、①数秒〜数十秒後に一覧のサムネイルが更新されること(意図的に別の画像に差し替わったことが分かりにくい場合は、CloudFrontの当該パスのinvalidation履歴で確認する)、②`thumbnailKey`が無いエントリでもこのボタンで新規に取得できること、③CLIから`{"id": "...", "force": true}`で同様に再取得できること
 
 ## 実装Issueの作業内容(案)

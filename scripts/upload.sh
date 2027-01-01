@@ -2,8 +2,8 @@
 # See docs/upload-script-design.md for the design behind this script.
 set -euo pipefail
 
-FUNCTION_NAME="pdf-archive-issue-upload-url"
-STACK_NAME="pdf-archive-stack"
+FUNCTION_NAME="parchiva-issue-upload-url"
+STACK_NAME="parchiva-stack"
 POLL_ATTEMPTS=30
 POLL_INTERVAL_SECONDS=1
 
@@ -154,7 +154,7 @@ esac
 
 confirmed=false
 manifest_file="$scratch_dir/manifest.json"
-if data_bucket=$(aws s3api list-buckets --query "Buckets[?starts_with(Name, 'pdf-archive-data-')].Name" --output text 2>/dev/null) && [ -n "$data_bucket" ]; then
+if data_bucket=$(aws s3api list-buckets --query "Buckets[?starts_with(Name, 'parchiva-data-')].Name" --output text 2>/dev/null) && [ -n "$data_bucket" ]; then
   for _ in $(seq 1 "$POLL_ATTEMPTS"); do
     if aws s3api get-object --bucket "$data_bucket" --key manifest.json "$manifest_file" >/dev/null 2>&1; then
       entry_status=$(jq -r --arg id "$id" '.items[] | select(.id == $id) | .status // empty' "$manifest_file" 2>/dev/null || echo "")

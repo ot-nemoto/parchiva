@@ -26,6 +26,15 @@ import {
   FunctionUrlOrigin,
   S3BucketOrigin,
 } from "aws-cdk-lib/aws-cloudfront-origins";
+import {
+  AccountRecovery,
+  type CfnUserPool,
+  CfnUserPoolClient,
+  CfnUserPoolUser,
+  FeaturePlan,
+  UserPool,
+  UserPoolEmail,
+} from "aws-cdk-lib/aws-cognito";
 import { PolicyStatement } from "aws-cdk-lib/aws-iam";
 import {
   Architecture,
@@ -51,6 +60,11 @@ import {
   PhysicalResourceId,
 } from "aws-cdk-lib/custom-resources";
 import type { Construct } from "constructs";
+import {
+  normalizeEmail,
+  SESSION_COOKIE,
+  sessionSubject,
+} from "../../lambda/auth/session";
 import {
   DISTRIBUTION_ID_PARAMETER_NAME,
   MANIFEST_KEY,
@@ -95,14 +109,16 @@ export function assertViewerBuilt(webDir: string = WEB_DIR): void {
   }
 }
 
-export interface PdfArchiveStackProps extends StackProps {
-  /** Credentials for the site-wide Basic Auth CloudFront Function. */
-  basicAuthUsername: string;
-  basicAuthPassword: string;
+export interface ParchivaStackProps extends StackProps {
+  /**
+   * The only address that can log in. Must be a verified Amazon SES identity
+   * in this region: the login codes are sent to it, and from it.
+   */
+  adminEmail: string;
 }
 
-export class PdfArchiveStack extends Stack {
-  constructor(scope: Construct, id: string, props: PdfArchiveStackProps) {
+export class ParchivaStack extends Stack {
+  constructor(scope: Construct, id: string, props: ParchivaStackProps) {
     super(scope, id, props);
 
     const dataBucket = new Bucket(this, "DataBucket", {
@@ -112,6 +128,18 @@ export class PdfArchiveStack extends Stack {
       enforceSSL: true,
       // Holds original PDFs; never let a stack update/destroy delete real data.
       removalPolicy: RemovalPolicy.RETAIN,
+      // Lets a PDF deleted by mistake, or a bad manifest.json write, be undone
+      // for 30 days (see README "削除したPDFを元に戻す"). Deleted PDFs still
+      // stop being served right away: CloudFront may only read the current
+      // version. The lifecycle rule keeps old versions from piling up.
+      versioned: true,
+      lifecycleRules: [
+        {
+          id: "expire-old-versions",
+          noncurrentVersionExpiration: Duration.days(30),
+          expiredObjectDeleteMarker: true,
+        },
+      ],
       // No `cors` here: its allowed origin is the distribution's own domain,
       // which can't be referenced from this bucket (the distribution uses it
       // as an origin, so that would be circular). See DataBucketCors below.
@@ -374,59 +402,131 @@ export class PdfArchiveStack extends Stack {
       maxTtl: Duration.days(365),
     });
 
-    // objects/* is behind the site's Basic Auth like everything else (see
+    const adminEmail = normalizeEmail(props.adminEmail);
+    if (!/^[^\s@]+@[^\s@]+$/.test(adminEmail)) {
+      // Not echoed: this ends up in the public CI log.
+      throw new Error("adminEmail must be an email address");
+    }
+
+    // Emails the one-time login codes and checks them (see
+    // docs/login-design.md). lambda/auth is its only client.
+    const userPool = new UserPool(this, "UserPool", {
+      userPoolName: NAMING_PREFIX,
+      // The lowest plan with passwordless login.
+      featurePlan: FeaturePlan.ESSENTIALS,
+      selfSignUpEnabled: false,
+      // The address is the username itself, not an alias for a generated one:
+      // answering a login challenge takes the username, not an alias.
+      signInAliases: { username: true },
+      // `password` can't be left out here, but the administrator is created
+      // without one, so only the emailed code works.
+      signInPolicy: {
+        allowedFirstAuthFactors: { password: true, emailOtp: true },
+      },
+      accountRecovery: AccountRecovery.NONE,
+      email: UserPoolEmail.withSES({
+        sesRegion: this.region,
+        fromEmail: adminEmail,
+        fromName: "Parchiva",
+      }),
+      // Holds nothing but the administrator, recreated from props.
+      removalPolicy: RemovalPolicy.DESTROY,
+    });
+    const cfnUserPool = userPool.node.defaultChild as CfnUserPool;
+    cfnUserPool.emailAuthenticationSubject = "Parchiva の確認コード";
+    cfnUserPool.emailAuthenticationMessage =
+      "Parchiva の確認コード: {####}<br><br>心当たりがない場合は、このメールを無視してください。";
+
+    new CfnUserPoolUser(this, "AdminUser", {
+      userPoolId: userPool.userPoolId,
+      username: adminEmail,
+      userAttributes: [
+        { name: "email", value: adminEmail },
+        { name: "email_verified", value: "true" },
+      ],
+      // No invitation mail.
+      messageAction: "SUPPRESS",
+    });
+
+    // The secret keeps anyone but lambda/auth from starting a login with this
+    // client. It also signs the session cookies, which saves storing and
+    // rotating a second secret.
+    const userPoolClient = new CfnUserPoolClient(this, "UserPoolClient", {
+      userPoolId: userPool.userPoolId,
+      generateSecret: true,
+      explicitAuthFlows: ["ALLOW_USER_AUTH"],
+      preventUserExistenceErrors: "ENABLED",
+    });
+
+    const authFn = new NodejsFunction(this, "AuthFunction", {
+      functionName: `${NAMING_PREFIX}-auth`,
+      entry: join(__dirname, "../../lambda/auth/index.ts"),
+      handler: "handler",
+      timeout: Duration.seconds(10),
+      memorySize: 256,
+      environment: {
+        USER_POOL_CLIENT_ID: userPoolClient.ref,
+        USER_POOL_CLIENT_SECRET: userPoolClient.attrClientSecret,
+        ADMIN_EMAIL: adminEmail,
+      },
+    });
+    const authOrigin = FunctionUrlOrigin.withOriginAccessControl(
+      authFn.addFunctionUrl({ authType: FunctionUrlAuthType.AWS_IAM }),
+    );
+
+    // objects/* is behind the site's login like everything else (see
     // docs/pdf-distribution-design.md section 11). It used to be left off it
     // (section 10) so an external, cross-origin viewer could fetch() PDFs;
     // now that the viewer (viewer/, served at /viewer/) is on this same
-    // origin, the browser sends the cached Basic Auth credentials with its
-    // fetch(), <img> thumbnails and download links, and no CORS response
+    // origin, the browser sends the session cookie with its fetch(),
+    // <img> thumbnails and download links, and no CORS response
     // headers or OPTIONS preflight handling are needed either.
 
-    // Site-wide Basic Auth: covers every viewer-facing path (the web listing
+    // Site-wide login check: covers every viewer-facing path (the web listing
     // and viewer, manifest.json, objects/* and the /api/* endpoints). Runs on
     // viewer-request, so it's checked on every request, including ones that
     // would otherwise be served straight from the CloudFront cache.
     //
-    // basic-auth-function.js is loaded as source (not compiled) because
+    // viewer-auth-function.js is loaded as source (not compiled) because
     // cdk.json always runs this app via ts-node against cdk/bin - if that
     // ever changes to run compiled output instead, this readFileSync path
     // would need to move too.
-    const basicAuthValue = Buffer.from(
-      `${props.basicAuthUsername}:${props.basicAuthPassword}`,
-    ).toString("base64");
-    const basicAuthFunctionCode = readFileSync(
-      join(__dirname, "basic-auth-function.js"),
-      "utf-8",
-    )
-      .split("__BASIC_AUTH_VALUE__")
-      .join(basicAuthValue);
-    const basicAuthFunction = new CloudFrontFunction(
+    const viewerAuthFunctionCode = Object.entries({
+      __SESSION_SIGNING_KEY__: userPoolClient.attrClientSecret,
+      __SESSION_SUBJECT__: sessionSubject(adminEmail),
+      __SESSION_COOKIE__: SESSION_COOKIE,
+    }).reduce(
+      (code, [placeholder, value]) => code.split(placeholder).join(value),
+      readFileSync(join(__dirname, "viewer-auth-function.js"), "utf-8"),
+    );
+    const viewerAuthFunction = new CloudFrontFunction(
       this,
-      "BasicAuthFunction",
+      "ViewerAuthFunction",
       {
-        functionName: `${NAMING_PREFIX}-basic-auth`,
-        code: FunctionCode.fromInline(basicAuthFunctionCode),
+        functionName: `${NAMING_PREFIX}-viewer-auth`,
+        code: FunctionCode.fromInline(viewerAuthFunctionCode),
         runtime: FunctionRuntime.JS_2_0,
       },
     );
 
     // Every behavior must be built through this helper rather than attaching
-    // functionAssociations by hand, so none can be left off Basic Auth by
-    // accident.
-    const withBasicAuth = (behavior: BehaviorOptions): BehaviorOptions => ({
+    // functionAssociations by hand, so none can be left off the login check
+    // by accident.
+    const withViewerAuth = (behavior: BehaviorOptions): BehaviorOptions => ({
       ...behavior,
       functionAssociations: [
         {
-          function: basicAuthFunction,
+          function: viewerAuthFunction,
           eventType: FunctionEventType.VIEWER_REQUEST,
         },
       ],
     });
 
     // A same-origin JSON POST API backed by a Lambda Function URL behind the
-    // site's Basic Auth (used by /api/upload-url, /api/delete-pdf and /api/update-metadata).
+    // site's login (used by /api/upload-url, /api/delete-pdf and
+    // /api/update-metadata), or the login itself (/auth/*).
     const apiBehavior = (origin: IOrigin): BehaviorOptions =>
-      withBasicAuth({
+      withViewerAuth({
         origin,
         viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
         // Every other behavior defaults to GET/HEAD-only; these must allow
@@ -446,18 +546,18 @@ export class PdfArchiveStack extends Stack {
       // Without this, requests to the bare domain (empty S3 key) 403 instead
       // of serving the static site's listing page.
       defaultRootObject: "index.html",
-      defaultBehavior: withBasicAuth({
+      defaultBehavior: withViewerAuth({
         origin: webOrigin,
         viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
         cachePolicy: webCachePolicy,
       }),
       additionalBehaviors: {
-        [`${OBJECTS_PREFIX}*`]: withBasicAuth({
+        [`${OBJECTS_PREFIX}*`]: withViewerAuth({
           origin: dataOrigin,
           viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
           cachePolicy: objectsCachePolicy,
         }),
-        [MANIFEST_KEY]: withBasicAuth({
+        [MANIFEST_KEY]: withViewerAuth({
           origin: dataOrigin,
           viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
           // Managed policy with TTLs forced to 0, so manifest.json updates
@@ -466,7 +566,7 @@ export class PdfArchiveStack extends Stack {
         }),
         // Lets the browser upload UI (web/upload.js) call issue-upload-url
         // without AWS credentials of its own: same-origin request behind the
-        // site's existing Basic Auth, proxied to the Function URL via the OAC
+        // site's login, proxied to the Function URL via the OAC
         // origin above (see docs/upload-ui-design.md decisions 1-2).
         "/api/upload-url": apiBehavior(issueUploadUrlOrigin),
         // Lets the browser list UI (web/app.js) delete a PDF - same pattern as
@@ -475,6 +575,8 @@ export class PdfArchiveStack extends Stack {
         // Lets the browser list UI edit a PDF's title/tags/description (see
         // docs/update-metadata-design.md decision 1).
         "/api/update-metadata": apiBehavior(updateMetadataOrigin),
+        // The login itself; viewer-auth-function.js lets these through.
+        "/auth/*": apiBehavior(authOrigin),
       },
     });
 

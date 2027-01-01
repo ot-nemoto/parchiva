@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { App } from "aws-cdk-lib";
 import { Match, Template } from "aws-cdk-lib/assertions";
-import { CicdStack, GITHUB_REF, GITHUB_REPO } from "../lib/cicd-stack";
+import { CicdStack, GITHUB_DEPLOY_WORKFLOW } from "../lib/cicd-stack";
 
 function synthTemplate(): Template {
   const app = new App();
@@ -28,16 +30,8 @@ test("cicd stack has termination protection enabled", () => {
   assert.equal(artifact.terminationProtection, true);
 });
 
-test("creates a GitHub OIDC provider for token.actions.githubusercontent.com", () => {
-  const template = synthTemplate();
-
-  template.hasResourceProperties(
-    "AWS::IAM::OIDCProvider",
-    Match.objectLike({
-      Url: "https://token.actions.githubusercontent.com",
-      ClientIdList: ["sts.amazonaws.com"],
-    }),
-  );
+test("does not own the account-wide GitHub OIDC provider, which other projects also use", () => {
+  synthTemplate().resourceCountIs("AWS::IAM::OIDCProvider", 0);
 });
 
 test("the deploy role allows a session longer than IAM's 1-hour default, for a slow deploy", () => {
@@ -46,19 +40,19 @@ test("the deploy role allows a session longer than IAM's 1-hour default, for a s
   template.hasResourceProperties(
     "AWS::IAM::Role",
     Match.objectLike({
-      RoleName: "pdf-archive-github-actions-deploy",
+      RoleName: "parchiva-github-actions-deploy",
       MaxSessionDuration: 7200,
     }),
   );
 });
 
-test("the deploy role's trust policy is scoped to this repo's develop branch only", () => {
+test("the deploy role's trust policy is scoped to this repo's CI workflow in the develop environment only", () => {
   const template = synthTemplate();
 
   template.hasResourceProperties(
     "AWS::IAM::Role",
     Match.objectLike({
-      RoleName: "pdf-archive-github-actions-deploy",
+      RoleName: "parchiva-github-actions-deploy",
       AssumeRolePolicyDocument: Match.objectLike({
         Statement: Match.arrayWith([
           Match.objectLike({
@@ -67,9 +61,11 @@ test("the deploy role's trust policy is scoped to this repo's develop branch onl
             Condition: {
               StringEquals: {
                 "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                "token.actions.githubusercontent.com:workflow": "CI",
               },
               StringLike: {
-                "token.actions.githubusercontent.com:sub": `repo:${GITHUB_REPO}:ref:${GITHUB_REF}`,
+                "token.actions.githubusercontent.com:sub":
+                  "repo:ot-nemoto@41175383/parchiva@1358757701:environment:develop",
               },
             },
           }),
@@ -124,4 +120,14 @@ test("outputs the deploy role's ARN", () => {
   const template = synthTemplate();
 
   template.hasOutput("DeployRoleArn", {});
+});
+
+test("only ci.yml carries the workflow name the deploy role trusts", () => {
+  const dir = join(__dirname, "../../.github/workflows");
+  const trusted = readdirSync(dir).filter((file) =>
+    readFileSync(join(dir, file), "utf8")
+      .split("\n")
+      .includes(`name: ${GITHUB_DEPLOY_WORKFLOW}`),
+  );
+  assert.deepEqual(trusted, ["ci.yml"]);
 });

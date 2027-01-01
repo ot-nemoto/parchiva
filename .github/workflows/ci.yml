@@ -1,3 +1,5 @@
+# The deploy role trusts this workflow name (GITHUB_DEPLOY_WORKFLOW in
+# cdk/lib/cicd-stack.ts): redeploy parchiva-cicd-stack before renaming it.
 name: CI
 
 # See docs/cd-design.md for the design behind this workflow.
@@ -24,7 +26,7 @@ permissions:
 # rejects a second concurrent `cdk deploy` with UPDATE_IN_PROGRESS instead of
 # queueing it itself.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || 'cdk-deploy-pdf-archive-stack' }}
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || 'cdk-deploy-parchiva-stack' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -47,11 +49,19 @@ jobs:
       # viewer in web/viewer/ (see assertViewerBuilt).
       - run: npm run build:viewer
       - run: npm test
+      # Synthesizes the real app (cdk/bin/parchiva.ts), which `npm test` does
+      # not cover. Needs no AWS credentials; the values are dummies.
+      - run: npx cdk synth --all --quiet
+        env:
+          ADMIN_EMAIL: ci@example.com
 
   deploy:
     needs: test
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
+    # Holds this job's secrets, and is part of the OIDC sub claim the deploy
+    # role checks (cdk/lib/cicd-stack.ts), so the two must be changed together.
+    environment: develop
     permissions:
       id-token: write # OIDC - deploy job only, never given to test/PR runs
       contents: read
@@ -68,13 +78,21 @@ jobs:
       - run: npm ci --prefix viewer
       # web/viewer/ is gitignored build output deployed with the rest of web/.
       - run: npm run build:viewer
-      - uses: aws-actions/configure-aws-credentials@v6
+      # Not aws-actions/configure-aws-credentials: it logs the role's unique ID,
+      # which the AWS account ID can be worked out from. This one masks that,
+      # and the account ID itself in the later steps.
+      - uses: ./.github/actions/aws-oidc
         with:
-          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          # A secret, not a variable: the log prints this input, and only
+          # secrets are masked.
+          role-arn: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
           # Must match PRIMARY_REGION in cdk/lib/config.ts - kept in sync by
           # hand, since this YAML has no way to import the TS constant.
-          aws-region: ap-northeast-1
-      - run: npx cdk deploy pdf-archive-stack --require-approval never
+          region: ap-northeast-1
+      # Hides the site's domain, which CDK prints as a stack output, since the
+      # logs are readable by anyone once the repo is public. `shell: bash` turns
+      # on pipefail, so a failed deploy still fails the step.
+      - run: npx cdk deploy parchiva-stack --require-approval never 2>&1 | sed -uE 's/[a-z0-9]+\.cloudfront\.net/***.cloudfront.net/g'
+        shell: bash
         env:
-          BASIC_AUTH_USER: ${{ secrets.BASIC_AUTH_USER }}
-          BASIC_AUTH_PASSWORD: ${{ secrets.BASIC_AUTH_PASSWORD }}
+          ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}

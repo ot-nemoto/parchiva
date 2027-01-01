@@ -1,4 +1,4 @@
-import { CfnOutput, Duration, Stack, type StackProps } from "aws-cdk-lib";
+import { Aws, CfnOutput, Duration, Stack, type StackProps } from "aws-cdk-lib";
 import {
   Effect,
   OidcProviderNative,
@@ -14,14 +14,18 @@ import { NAMING_PREFIX, PRIMARY_REGION } from "./config";
 // GitHub's OIDC token `sub` claim for this repo/account includes the
 // immutable numeric owner/repo IDs appended via "@" (hardening against a
 // renamed/transferred repo inheriting an old trust relationship), not just
-// "ot-nemoto/xxxapp" as GitHub's own docs examples show. Confirmed by
+// "ot-nemoto/parchiva" as GitHub's own docs examples show. Confirmed by
 // reading the actual rejected AssumeRoleWithWebIdentity call in CloudTrail
 // during the first real deploy attempt, and cross-checked against
-// `gh api repos/ot-nemoto/xxxapp --jq '{owner_id: .owner.id, repo_id: .id}'`
-// (41175383 / 1358757701). These IDs don't change even if the repo is
-// renamed, so hardcoding them here is stable, not fragile.
-export const GITHUB_REPO = "ot-nemoto@41175383/xxxapp@1358757701";
-export const GITHUB_REF = "refs/heads/develop";
+// `gh api repos/ot-nemoto/parchiva --jq '{owner_id: .owner.id, repo_id: .id}'`
+// (41175383 / 1358757701). The IDs survive a rename, but the names next to
+// them are matched too: before renaming the repo, deploy this stack with
+// both the old and new names allowed, or every deploy will be rejected.
+export const GITHUB_REPO = "ot-nemoto@41175383/parchiva@1358757701";
+// GitHub Environment the deploy job runs in (`environment:` in ci.yml).
+export const GITHUB_ENVIRONMENT = "develop";
+// `name:` of the only workflow allowed to deploy (.github/workflows/ci.yml).
+export const GITHUB_DEPLOY_WORKFLOW = "CI";
 
 // CDK bootstrap's own execution roles already hold the permissions `cdk
 // deploy` actually needs; this stack only needs to let GitHub Actions assume
@@ -35,28 +39,37 @@ const ASSUMABLE_BOOTSTRAP_ROLES = [
 export class CicdStack extends Stack {
   constructor(scope: Construct, id: string, props?: StackProps) {
     // Nothing in CloudFormation cross-references this stack (the deploy
-    // role's ARN is copied out-of-band into a GitHub repo variable, not an
+    // role's ARN is copied out-of-band into a GitHub repo secret, not an
     // Fn::ImportValue), so an accidental `cdk destroy`/wrong-stack deploy
     // would otherwise delete it silently - breaking every subsequent
     // automated deploy until someone notices and manually restores it.
     super(scope, id, { ...props, terminationProtection: true });
 
-    const provider = new OidcProviderNative(this, "GitHubOidcProvider", {
-      url: "https://token.actions.githubusercontent.com",
-      clientIds: ["sts.amazonaws.com"],
-    });
+    // Referenced, not created: an AWS account can only have one provider per
+    // URL, and other projects' deploy roles in this account trust the same
+    // one, so no single project's stack should be able to delete it.
+    const provider = OidcProviderNative.fromOidcProviderArn(
+      this,
+      "GitHubOidcProvider",
+      `arn:${Aws.PARTITION}:iam::${this.account}:oidc-provider/token.actions.githubusercontent.com`,
+    );
 
     const deployRole = new Role(this, "GitHubActionsDeployRole", {
       roleName: `${NAMING_PREFIX}-github-actions-deploy`,
-      // Restricted to this repo's develop branch: covers both a push to
-      // develop and a workflow_dispatch run started from develop, but not
-      // pull_request runs (whose sub claim has no ref) or any other branch.
+      // Restricted to jobs running in this repo's "develop" Environment: a
+      // job with `environment:` gets a sub claim with the environment's name
+      // in place of the ref. The claim does not say which branch ran, so the
+      // environment itself must be limited to the develop branch in GitHub's
+      // settings. The workflow name is checked as well, so that no other
+      // workflow can deploy by naming the environment.
       assumedBy: new OpenIdConnectPrincipal(provider, {
         StringEquals: {
           "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+          "token.actions.githubusercontent.com:workflow":
+            GITHUB_DEPLOY_WORKFLOW,
         },
         StringLike: {
-          "token.actions.githubusercontent.com:sub": `repo:${GITHUB_REPO}:ref:${GITHUB_REF}`,
+          "token.actions.githubusercontent.com:sub": `repo:${GITHUB_REPO}:environment:${GITHUB_ENVIRONMENT}`,
         },
       }),
       // IAM's own default (1 hour) is what aws-actions/configure-aws-
@@ -81,7 +94,7 @@ export class CicdStack extends Stack {
     new CfnOutput(this, "DeployRoleArn", {
       value: deployRole.roleArn,
       description:
-        "Set this as the AWS_DEPLOY_ROLE_ARN repository variable in GitHub Actions",
+        "Set this as the AWS_DEPLOY_ROLE_ARN repository secret in GitHub Actions",
     });
   }
 }

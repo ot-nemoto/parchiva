@@ -13,13 +13,14 @@ import { join, relative, sep } from "node:path";
 import { test } from "node:test";
 import { App } from "aws-cdk-lib";
 import { Match, Template } from "aws-cdk-lib/assertions";
+import { sessionSubject } from "../../lambda/auth/session";
 import { OBJECTS_PREFIX } from "../lib/config";
 import {
   assertViewerBuilt,
-  PdfArchiveStack,
+  ParchivaStack,
   WEB_DIR,
   webInvalidationPaths,
-} from "../lib/pdf-archive-stack";
+} from "../lib/parchiva-stack";
 
 // Synthesizing bundles every Lambda (esbuild), taking ~10s each time, and these
 // tests only ever read the resulting template, so it's built once and shared.
@@ -31,10 +32,9 @@ function synthTemplate(): Template {
 
 function buildTemplate(): Template {
   const app = new App();
-  const stack = new PdfArchiveStack(app, "TestStack", {
+  const stack = new ParchivaStack(app, "TestStack", {
     env: { account: "123456789012", region: "ap-northeast-1" },
-    basicAuthUsername: "test-user",
-    basicAuthPassword: "test-password",
+    adminEmail: " Admin@Example.com ",
   });
   return Template.fromStack(stack);
 }
@@ -55,6 +55,31 @@ test("DataBucket is encrypted, fully blocked from public access, and retained on
       },
     }),
   });
+});
+
+test("DataBucket keeps deleted and overwritten objects recoverable for 30 days, then expires them", () => {
+  synthTemplate().hasResourceProperties("AWS::S3::Bucket", {
+    BucketName: Match.stringLikeRegexp("-data-"),
+    VersioningConfiguration: { Status: "Enabled" },
+    LifecycleConfiguration: {
+      Rules: [
+        {
+          Id: "expire-old-versions",
+          Status: "Enabled",
+          NoncurrentVersionExpiration: { NoncurrentDays: 30 },
+          ExpiredObjectDeleteMarker: true,
+        },
+      ],
+    },
+  });
+});
+
+test("CloudFront can't read old DataBucket versions, so a deleted PDF stops being served", () => {
+  const policies = JSON.stringify(
+    synthTemplate().findResources("AWS::S3::BucketPolicy"),
+  );
+  assert.match(policies, /"s3:GetObject"/);
+  assert.doesNotMatch(policies, /s3:GetObjectVersion|"s3:Get\*"/);
 });
 
 test("only DataBucket is retained - WebBucket is safe to auto-delete", () => {
@@ -358,32 +383,67 @@ test("webInvalidationPaths lists nested files with / separators, URL-encodes nam
   }
 });
 
-test("the Basic Auth CloudFront Function embeds the given credentials, not the placeholder", () => {
+test("the login-check CloudFront Function has every placeholder filled in, without the admin's address", () => {
+  const [fn] = Object.values(
+    synthTemplate().findResources("AWS::CloudFront::Function"),
+  );
+  // An Fn::Join, since the signing key is only known at deploy time.
+  const [, parts] = fn.Properties.FunctionCode["Fn::Join"];
+  const code = parts
+    .map((part: unknown) =>
+      typeof part === "string" ? part : JSON.stringify(part),
+    )
+    .join("");
+
+  assert.match(
+    code,
+    /SIGNING_KEY = "\{"Fn::GetAtt":\["UserPoolClient[^"]*","ClientSecret"\]\}"/,
+  );
+  assert.ok(code.includes(sessionSubject("admin@example.com")));
+  assert.doesNotMatch(code, /"__[A-Z_]+__"/, "unfilled placeholder");
+  assert.doesNotMatch(code, /admin@example\.com/i);
+});
+
+test("only the administrator can log in: no self sign-up, no password, one user", () => {
   const template = synthTemplate();
 
-  const expectedValue = Buffer.from("test-user:test-password").toString(
-    "base64",
-  );
+  template.hasResourceProperties("AWS::Cognito::UserPool", {
+    AdminCreateUserConfig: { AllowAdminCreateUserOnly: true },
+    UserPoolTier: "ESSENTIALS",
+    // lambda/auth passes the address as the username, so it must be one.
+    UsernameAttributes: Match.absent(),
+    AliasAttributes: Match.absent(),
+    Policies: {
+      SignInPolicy: {
+        AllowedFirstAuthFactors: Match.arrayWith(["EMAIL_OTP"]),
+      },
+    },
+    EmailConfiguration: Match.objectLike({ EmailSendingAccount: "DEVELOPER" }),
+  });
+  template.resourceCountIs("AWS::Cognito::UserPoolUser", 1);
+  template.hasResourceProperties("AWS::Cognito::UserPoolUser", {
+    Username: "admin@example.com",
+    MessageAction: "SUPPRESS",
+  });
+  template.hasResourceProperties("AWS::Cognito::UserPoolClient", {
+    GenerateSecret: true,
+    ExplicitAuthFlows: ["ALLOW_USER_AUTH"],
+  });
+});
 
-  template.hasResourceProperties(
-    "AWS::CloudFront::Function",
-    Match.objectLike({
-      FunctionCode: Match.stringLikeRegexp(
-        `expectedCredentials = "${expectedValue}"`,
-      ),
-    }),
-  );
-  const [fn] = Object.values(
-    template.findResources("AWS::CloudFront::Function"),
-  );
-  assert.doesNotMatch(
-    fn.Properties.FunctionCode,
-    /__BASIC_AUTH_VALUE__/,
-    "the placeholder must always be substituted",
+test("rejects an admin address that isn't an email address, without repeating it", () => {
+  assert.throws(
+    () =>
+      new ParchivaStack(new App(), "BadEmail", {
+        adminEmail: "not-an-address",
+      }),
+    (error: Error) =>
+      /must be an email address/.test(error.message) &&
+      !error.message.includes("not-an-address"),
   );
 });
 
-function hasBasicAuthAssociation(behavior: {
+function hasViewerAuthAssociation(behavior: {
   FunctionAssociations?: Array<{
     EventType: string;
     FunctionARN: { "Fn::GetAtt": string[] };
@@ -392,11 +452,11 @@ function hasBasicAuthAssociation(behavior: {
   return (behavior.FunctionAssociations ?? []).some(
     (association) =>
       association.EventType === "viewer-request" &&
-      /^BasicAuthFunction/.test(association.FunctionARN["Fn::GetAtt"][0]),
+      /^ViewerAuthFunction/.test(association.FunctionARN["Fn::GetAtt"][0]),
   );
 }
 
-test("Basic Auth is associated with the default (web) behavior and every additional behavior, objects/* included", () => {
+test("the login check is associated with the default (web) behavior and every additional behavior, objects/* included", () => {
   const template = synthTemplate();
 
   const [distribution] = Object.values(
@@ -404,13 +464,14 @@ test("Basic Auth is associated with the default (web) behavior and every additio
   );
   const config = distribution.Properties.DistributionConfig;
 
-  assert.ok(hasBasicAuthAssociation(config.DefaultCacheBehavior));
+  assert.ok(hasViewerAuthAssociation(config.DefaultCacheBehavior));
   for (const pathPattern of [
     "objects/*",
     "manifest.json",
     "/api/upload-url",
     "/api/delete-pdf",
     "/api/update-metadata",
+    "/auth/*",
   ]) {
     assert.ok(
       config.CacheBehaviors.some(
@@ -421,8 +482,8 @@ test("Basic Auth is associated with the default (web) behavior and every additio
   }
   for (const behavior of config.CacheBehaviors) {
     assert.ok(
-      hasBasicAuthAssociation(behavior),
-      `${behavior.PathPattern} must require Basic Auth`,
+      hasViewerAuthAssociation(behavior),
+      `${behavior.PathPattern} must require the login`,
     );
   }
 });
@@ -443,17 +504,17 @@ test("objects/* has no CORS response headers or preflight handling - the viewer 
     [...(objectsBehavior.AllowedMethods ?? ["GET", "HEAD"])].sort(),
     ["GET", "HEAD"],
   );
-  // Only Basic Auth (checked above) - no preflight-answering function.
+  // Only the login check (checked above) - no preflight-answering function.
   assert.equal(objectsBehavior.FunctionAssociations.length, 1);
   assert.equal(objectsBehavior.ResponseHeadersPolicyId, undefined);
   template.resourceCountIs("AWS::CloudFront::ResponseHeadersPolicy", 0);
 
-  // Only the Basic Auth function remains.
+  // Only the login check remains.
   const functions = Object.keys(
     template.findResources("AWS::CloudFront::Function"),
   );
   assert.equal(functions.length, 1);
-  assert.match(functions[0], /^BasicAuthFunction/);
+  assert.match(functions[0], /^ViewerAuthFunction/);
 });
 
 test("the built PDF viewer (web/viewer/) is part of the web deployment", () => {
@@ -514,10 +575,11 @@ const API_ENDPOINTS = [
     path: "/api/update-metadata",
     functionLogicalId: "UpdateMetadataFunction",
   },
+  { path: "/auth/*", functionLogicalId: "AuthFunction" },
 ];
 
 for (const { path, functionLogicalId } of API_ENDPOINTS) {
-  test(`${path} proxies to ${functionLogicalId}'s Function URL via OAC, with Basic Auth and POST allowed`, () => {
+  test(`${path} proxies to ${functionLogicalId}'s Function URL via OAC, with the login check and POST allowed`, () => {
     const template = synthTemplate();
 
     const [distribution] = Object.values(
@@ -530,8 +592,8 @@ for (const { path, functionLogicalId } of API_ENDPOINTS) {
 
     assert.ok(behavior, `expected a ${path} cache behavior`);
     assert.ok(
-      hasBasicAuthAssociation(behavior),
-      `${path} must require the same site-wide Basic Auth`,
+      hasViewerAuthAssociation(behavior),
+      `${path} must require the same site-wide login`,
     );
     assert.ok(
       behavior.AllowedMethods.includes("POST"),
@@ -730,7 +792,7 @@ test("delete-pdf never references the distribution (that would make the stack ci
   const parameterName =
     deleteFunction.Properties.Environment.Variables
       .DISTRIBUTION_ID_PARAMETER_NAME;
-  assert.equal(parameterName, "/pdf-archive/distribution-id");
+  assert.equal(parameterName, "/parchiva/distribution-id");
   template.hasResourceProperties(
     "AWS::SSM::Parameter",
     Match.objectLike({
@@ -751,7 +813,7 @@ test("delete-pdf never references the distribution (that would make the stack ci
   assert.equal(ssm.length, 1);
   assert.match(
     JSON.stringify(ssm[0].Resource),
-    /parameter\/pdf-archive\/distribution-id/,
+    /parameter\/parchiva\/distribution-id/,
   );
 });
 
@@ -878,7 +940,7 @@ test("generate-thumbnail can read/write objects/* and manifest.json (plus its ow
   const parameterName =
     thumbnailFunction.Properties.Environment.Variables
       .DISTRIBUTION_ID_PARAMETER_NAME;
-  assert.equal(parameterName, "/pdf-archive/distribution-id");
+  assert.equal(parameterName, "/parchiva/distribution-id");
 
   const statements = policyStatements(policy);
   for (const statement of statements) {
@@ -932,7 +994,7 @@ test("generate-thumbnail can read/write objects/* and manifest.json (plus its ow
   assert.equal(ssm.length, 1);
   assert.match(
     JSON.stringify(ssm[0].Resource),
-    /parameter\/pdf-archive\/distribution-id/,
+    /parameter\/parchiva\/distribution-id/,
   );
 });
 

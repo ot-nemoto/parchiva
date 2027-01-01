@@ -3,18 +3,17 @@ import { App } from "aws-cdk-lib";
 import { requireEnv } from "../../lambda/common/env";
 import { CicdStack } from "../lib/cicd-stack";
 import { NAMING_PREFIX, PRIMARY_REGION } from "../lib/config";
-import { PdfArchiveStack } from "../lib/pdf-archive-stack";
+import { ParchivaStack } from "../lib/parchiva-stack";
 
 const app = new App();
 const account = process.env.CDK_DEFAULT_ACCOUNT;
 
-new PdfArchiveStack(app, `${NAMING_PREFIX}-stack`, {
+new ParchivaStack(app, `${NAMING_PREFIX}-stack`, {
   env: { account, region: PRIMARY_REGION },
-  // Never committed: set these in the shell before running `cdk deploy`
-  // yourself (see README). GitHub Actions instead injects these from
-  // repository Secrets - see docs/cd-design.md.
-  basicAuthUsername: requireEnv("BASIC_AUTH_USER"),
-  basicAuthPassword: requireEnv("BASIC_AUTH_PASSWORD"),
+  // Never committed: set this in the shell before running `cdk deploy`
+  // yourself (see README). GitHub Actions instead injects it from
+  // the "develop" Environment's secrets - see docs/cd-design.md.
+  adminEmail: requireEnv("ADMIN_EMAIL"),
 });
 
 // Deliberately excluded from GitHub Actions' automated deploy (see
