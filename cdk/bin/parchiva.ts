@@ -10,11 +10,9 @@ const account = process.env.CDK_DEFAULT_ACCOUNT;
 
 new ParchivaStack(app, `${NAMING_PREFIX}-stack`, {
   env: { account, region: PRIMARY_REGION },
-  // Never committed: set these in the shell before running `cdk deploy`
-  // yourself (see README). GitHub Actions instead injects these from
+  // Never committed: set this in the shell before running `cdk deploy`
+  // yourself (see README). GitHub Actions instead injects it from
   // the "develop" Environment's secrets - see docs/cd-design.md.
-  basicAuthUsername: requireEnv("BASIC_AUTH_USER"),
-  basicAuthPassword: requireEnv("BASIC_AUTH_PASSWORD"),
   adminEmail: requireEnv("ADMIN_EMAIL"),
 });
 

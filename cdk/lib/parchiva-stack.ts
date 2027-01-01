@@ -110,9 +110,6 @@ export function assertViewerBuilt(webDir: string = WEB_DIR): void {
 }
 
 export interface ParchivaStackProps extends StackProps {
-  /** Credentials for the site-wide Basic Auth CloudFront Function. */
-  basicAuthUsername: string;
-  basicAuthPassword: string;
   /**
    * The only address that can log in. Must be a verified Amazon SES identity
    * in this region: the login codes are sent to it, and from it.
@@ -494,11 +491,7 @@ export class ParchivaStack extends Stack {
     // cdk.json always runs this app via ts-node against cdk/bin - if that
     // ever changes to run compiled output instead, this readFileSync path
     // would need to move too.
-    const basicAuthValue = Buffer.from(
-      `${props.basicAuthUsername}:${props.basicAuthPassword}`,
-    ).toString("base64");
     const viewerAuthFunctionCode = Object.entries({
-      __BASIC_AUTH_VALUE__: basicAuthValue,
       __SESSION_SIGNING_KEY__: userPoolClient.attrClientSecret,
       __SESSION_SUBJECT__: sessionSubject(adminEmail),
       __SESSION_COOKIE__: SESSION_COOKIE,

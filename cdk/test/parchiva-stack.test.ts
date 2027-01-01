@@ -34,8 +34,6 @@ function buildTemplate(): Template {
   const app = new App();
   const stack = new ParchivaStack(app, "TestStack", {
     env: { account: "123456789012", region: "ap-northeast-1" },
-    basicAuthUsername: "test-user",
-    basicAuthPassword: "test-password",
     adminEmail: " Admin@Example.com ",
   });
   return Template.fromStack(stack);
@@ -397,10 +395,6 @@ test("the login-check CloudFront Function has every placeholder filled in, witho
     )
     .join("");
 
-  const basicAuthValue = Buffer.from("test-user:test-password").toString(
-    "base64",
-  );
-  assert.ok(code.includes(`expectedCredentials = "${basicAuthValue}"`));
   assert.match(
     code,
     /SIGNING_KEY = "\{"Fn::GetAtt":\["UserPoolClient[^"]*","ClientSecret"\]\}"/,
@@ -441,8 +435,6 @@ test("rejects an admin address that isn't an email address, without repeating it
   assert.throws(
     () =>
       new ParchivaStack(new App(), "BadEmail", {
-        basicAuthUsername: "u",
-        basicAuthPassword: "p",
         adminEmail: "not-an-address",
       }),
     (error: Error) =>

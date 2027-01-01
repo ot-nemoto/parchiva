@@ -53,8 +53,6 @@ jobs:
       # not cover. Needs no AWS credentials; the values are dummies.
       - run: npx cdk synth --all --quiet
         env:
-          BASIC_AUTH_USER: ci
-          BASIC_AUTH_PASSWORD: ci-dummy
           ADMIN_EMAIL: ci@example.com
 
   deploy:
@@ -96,6 +94,4 @@ jobs:
       - run: npx cdk deploy parchiva-stack --require-approval never 2>&1 | sed -uE 's/[a-z0-9]+\.cloudfront\.net/***.cloudfront.net/g'
         shell: bash
         env:
-          BASIC_AUTH_USER: ${{ secrets.BASIC_AUTH_USER }}
-          BASIC_AUTH_PASSWORD: ${{ secrets.BASIC_AUTH_PASSWORD }}
           ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}

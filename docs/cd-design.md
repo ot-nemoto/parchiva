@@ -54,7 +54,7 @@
 このプロジェクトは全てCDKで管理する方針のため、OIDCプロバイダ・IAMロールも新規スタック`cdk/lib/cicd-stack.ts`として定義する。スタック名は`parchiva-cicd-stack`とする(既存の`parchiva-stack`と同じ命名規則。OIDCプロバイダ+IAMロールに加えて将来的にActionsまわりのリソースが増える可能性を考え、「GitHub OIDC」のような狭い名前ではなく「CI/CD」を表す汎用的な名前にした)。他のスタック同様、初回のみ運用者が手元で`cdk deploy parchiva-cicd-stack`を手動実行して作成する(この初回だけは「デプロイを自動化するためのデプロイ」なので手動が必須。以後の`parchiva-stack`の更新はGitHub Actions経由になる)。
 
 > [!IMPORTANT]
-> [cdk/bin/parchiva.ts](../cdk/bin/parchiva.ts)は`ParchivaStack`を無条件に(対象スタックに関わらず)構築するため、`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`/`ADMIN_EMAIL`未設定だと`requireEnv`がエラーを出してCDK Appの合成自体が失敗する。`parchiva-cicd-stack`自体はBasic認証と無関係だが、`cdk deploy parchiva-cicd-stack`を手動実行する際もこの3つの環境変数をexportしておく必要がある(既存の値の復元方法はREADME「Basic認証の資格情報を確認する」参照)。
+> [cdk/bin/parchiva.ts](../cdk/bin/parchiva.ts)は`ParchivaStack`を無条件に(対象スタックに関わらず)構築するため、`ADMIN_EMAIL`未設定だと`requireEnv`がエラーを出してCDK Appの合成自体が失敗する。`parchiva-cicd-stack`自体はサイトのログインと無関係だが、`cdk deploy parchiva-cicd-stack`を手動実行する際もこの環境変数をexportしておく必要がある。
 
 > [!NOTE]
 > `parchiva-cicd-stack`自体は、このワークフローの自動デプロイ対象に含めない(セクション7のデプロイジョブは`parchiva-stack`のみを対象とする)。`cicd-stack`はパイプライン自身の権限を定義するスタックであり、パイプライン自身にそのスタックを変更する権限を持たせる(自己改変)のはセキュリティ上避けるべき設計のため。そのため、このスタックを将来変更する場合は、これまでと同様に運用者が手元で`cdk deploy <スタック名>`を手動実行する運用を維持する(以前あった`pdf-archive-certificate-stack`も同じ扱いだったが、[#111](https://github.com/ot-nemoto/parchiva/issues/111)で廃止した)。CIのテストジョブはsynthのみでこれを検知しない(テストが green でもこのスタックの変更が実環境に反映されているとは限らない)ため、その旨をREADMEにも明記する(セクション9参照)。
@@ -63,12 +63,11 @@
 - `Role`に上記の信頼ポリシー・ポリシーを設定
 - `CfnOutput`でロールARNを出力し、GitHubのEnvironment `develop`のSecret `AWS_DEPLOY_ROLE_ARN`に設定する。認証情報ではないがAWSのアカウントIDを含み、Repository variablesの値は実行ログにそのまま出るため、自動で伏せられるSecretsを使う
 
-## 3. Basic認証の資格情報の移行
+## 3. 管理者のメールアドレスの渡し方
 
-現在README「デプロイする」で運用者が手動exportしている`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`を、GitHub Encrypted Secrets(Environment `develop`のSecrets)に移す。
+サイトにログインできる管理者のメールアドレス(`ADMIN_EMAIL`)は、Environment `develop`のSecretに置き、デプロイのジョブに環境変数で渡す([docs/login-design.md](login-design.md)の決定事項5)。変えるときは、Secretを更新して`workflow_dispatch`で再デプロイする。
 
-- 既存の値は、README「Basic認証の資格情報を確認する」の手順(デプロイ済みCloudFront Functionからbase64値を復元)で取得し、`gh secret set BASIC_AUTH_USER --env develop`/`gh secret set BASIC_AUTH_PASSWORD --env develop`で登録する(1回だけの手動作業)
-- 以後、資格情報を変更したい場合はGitHub Secretsを更新して`workflow_dispatch`で再デプロイする(README側の手順更新はセクション9参照)
+以前は、ここでBasic認証の資格情報(`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`)を渡していた。メールでのログインへの切り替え([#170](https://github.com/ot-nemoto/parchiva/issues/170))で廃止した。
 
 ## 4. テストゲート
 
@@ -78,13 +77,13 @@
 npm ci
 npm run check
 npm test
-npx cdk synth --all --quiet   # Basic認証の値はダミー
+npx cdk synth --all --quiet   # ADMIN_EMAILはダミー
 ```
 
-`test`ジョブはAWS認証情報が一切不要(CDKのユニットテストは`synthTemplate()`でスタックをsynthするだけで実AWSには接続しない。既存の[cdk/test/parchiva-stack.test.ts](../cdk/test/parchiva-stack.test.ts)等は`ParchivaStack`を直接インスタンス化し、`basicAuthUsername`/`basicAuthPassword`にリテラル値を渡している。`requireEnv`を呼ぶ[cdk/bin/parchiva.ts](../cdk/bin/parchiva.ts)自体は`npm test`の対象に一切含まれず実行されない)。
+`test`ジョブはAWS認証情報が一切不要(CDKのユニットテストは`synthTemplate()`でスタックをsynthするだけで実AWSには接続しない。既存の[cdk/test/parchiva-stack.test.ts](../cdk/test/parchiva-stack.test.ts)等は`ParchivaStack`を直接インスタンス化し、`adminEmail`にリテラル値を渡している。`requireEnv`を呼ぶ[cdk/bin/parchiva.ts](../cdk/bin/parchiva.ts)自体は`npm test`の対象に一切含まれず実行されない)。
 
 > [!NOTE]
-> `npm test`は実際のデプロイ経路である`cdk/bin/parchiva.ts`(2つのスタックの結線・`requireEnv`のガード)をカバーしない。そのため、`cdk synth`でApp全体の合成を確かめる(ダミーの`BASIC_AUTH_USER`/`BASIC_AUTH_PASSWORD`を渡す)。確かめるのは合成までで、実際のAWSに適用できるかはデプロイするまで分からない。
+> `npm test`は実際のデプロイ経路である`cdk/bin/parchiva.ts`(2つのスタックの結線・`requireEnv`のガード)をカバーしない。そのため、`cdk synth`でApp全体の合成を確かめる(ダミーの`ADMIN_EMAIL`を渡す)。確かめるのは合成までで、実際のAWSに適用できるかはデプロイするまで分からない。
 
 ## 5. 環境構成
 
@@ -138,8 +137,6 @@ jobs:
       - run: npm test
       - run: npx cdk synth --all --quiet
         env:
-          BASIC_AUTH_USER: ci
-          BASIC_AUTH_PASSWORD: ci-dummy
           ADMIN_EMAIL: ci@example.com
 
   deploy:
@@ -169,8 +166,6 @@ jobs:
       - run: npx cdk deploy parchiva-stack --require-approval never 2>&1 | sed -uE 's/[a-z0-9]+\.cloudfront\.net/***.cloudfront.net/g'
         shell: bash
         env:
-          BASIC_AUTH_USER: ${{ secrets.BASIC_AUTH_USER }}
-          BASIC_AUTH_PASSWORD: ${{ secrets.BASIC_AUTH_PASSWORD }}
           ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
 ```
 
@@ -195,7 +190,7 @@ jobs:
 
 ## 参照
 
-- [README.md](../README.md) 「デプロイする」「Basic認証の資格情報を確認する」
+- [README.md](../README.md) 「デプロイする」
 - [docs/pdf-distribution-design.md](pdf-distribution-design.md) セクション6(コスト最小化の既存の意思決定パターン)
 - [cdk/bin/parchiva.ts](../cdk/bin/parchiva.ts)
 - [package.json](../package.json)の`scripts`

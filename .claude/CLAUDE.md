@@ -21,7 +21,7 @@ npm run check
 npm run test:viewer
 npm run build:viewer   # これがないと、npm test の CDK のテストが失敗する
 npm test
-BASIC_AUTH_USER=ci BASIC_AUTH_PASSWORD=ci-dummy ADMIN_EMAIL=ci@example.com npx cdk synth --all --quiet   # ダミーの値で、CDK の合成だけを確かめる
+ADMIN_EMAIL=ci@example.com npx cdk synth --all --quiet   # ダミーの値で、CDK の合成だけを確かめる
 ```
 
 - コメントから起動したときは `npx cdk` を実行できないので、合成の確認は CI の結果で確かめる。
@@ -34,7 +34,7 @@ BASIC_AUTH_USER=ci BASIC_AUTH_PASSWORD=ci-dummy ADMIN_EMAIL=ci@example.com npx c
 - `master` へのマージ（リリース）では、タグと Release だけを作る。`master` のデプロイ先は未定。
 - AWS のデプロイ用ロールは、`develop` の `ci.yml`（ワークフロー名 `CI`）だけを信頼する。`ci.yml` の `name` と、デプロイのジョブの `environment` を変えない。ほかのワークフローに `CI` という名前を付けない。
 - デプロイに使う Secret は、GitHub の Environment `develop`（使えるブランチは `develop` だけ）に置く。`production` は、`master` のデプロイ先（別の AWS アカウント）が決まるまで作らない。
-- デプロイ（`cdk deploy`・`ci.yml` の手動実行）と、Basic 認証の変更（`scripts/set-basic-auth.sh`）は、ユーザーから指示があったときだけ行う。コメントから起動したときは、どちらも行わない。
+- デプロイ（`cdk deploy`・`ci.yml` の手動実行）は、ユーザーから指示があったときだけ行う。コメントから起動したときは行わない。
 - `parchiva-cicd-stack`（GitHub Actions が使う AWS のロール）のデプロイは、ユーザーが手元で行う。変える PR には、確認事項に「（人が確認）」と手順を書く。
 
 ### リリース
@@ -45,7 +45,7 @@ BASIC_AUTH_USER=ci BASIC_AUTH_PASSWORD=ci-dummy ADMIN_EMAIL=ci@example.com npx c
 
 ### 守ること
 
-- Basic 認証の値・管理者のメールアドレス・AWS のアカウント ID・トークンを、コード・資料・Issue・PR に書かない。
+- 管理者のメールアドレス・AWS のアカウント ID・トークンを、コード・資料・Issue・PR に書かない。
 
 ### ルールのファイルの扱い
 
