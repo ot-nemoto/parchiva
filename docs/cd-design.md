@@ -188,6 +188,22 @@ jobs:
 - [README.md](../README.md)「サイトへのアクセス」: 「認証情報はデプロイ時に指定した...(「デプロイする」参照)」の一文が、Secrets移行後も引き続き正しい説明になるよう見直す(参照先の「デプロイする」自体が変わるため)
 - [cdk/bin/parchiva.ts](../cdk/bin/parchiva.ts)のコメント`// Never committed: set these in the shell before \`cdk deploy\` (see README).`: GitHub Actions経由のデプロイでは人間がシェルでexportするのではなくSecretsから注入される点が伝わるよう更新する
 
+## 10. ブランチの保護(ルールセット)
+
+`develop`と`master`を、リポジトリの[ルールセット](https://github.com/ot-nemoto/parchiva/rules)で守る。同じリリースの仕組みを使う[ot-nemoto/partally](https://github.com/ot-nemoto/partally)と同じ設定にそろえている。例外扱い(バイパス)できる人は置かない。
+
+| 対象 | ルール |
+|---|---|
+| `develop` | 削除の禁止・force pushの禁止 |
+| `master` | 削除の禁止・force pushの禁止・PRの必須(承認の数は0。マージの方法はmerge commitだけ) |
+
+> [!IMPORTANT]
+> `develop`で「Require a pull request before merging」と「Require status checks to pass」を有効にしない。[bump-version.yml](../.github/workflows/bump-version.yml)が、リリースのPRの版を上げるコミットを`develop`に直接pushするため、有効にするとリリースで版が上がらなくなる。
+
+- `master`は、リリースのPRからしか変更を入れない。マージの方法をmerge commitだけにし、SquashやRebaseを画面で選べないようにする
+- 承認の数を0にするのは、自分のPRを自分では承認できないため。作成者のはっきりしない変更に追加の承認を求める項目も、リリースのPRに入るbotのコミットで止まらないようにオフにする
+- 非公開のリポジトリでは、無料プランだとルールセットを使えない。非公開に戻すと保護が効かなくなる
+
 ## 参照
 
 - [README.md](../README.md) 「デプロイする」

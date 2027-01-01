@@ -39,6 +39,7 @@ ADMIN_EMAIL=ci@example.com npx cdk synth --all --quiet   # ダミーの値で、
 
 ### リリース
 
+- `develop` と `master` は、ルールセットで守っている（`docs/cd-design.md` の 10 章）。⚠️ `develop` で PR やチェックを必須にしない。`bump-version.yml` が直接 push できず、リリースが止まる。
 - `develop` から `master` への PR は、毎朝 `auto-pr-to-master.yml` が作る（Claude は手で作らない）。急ぐときは、ユーザーに頼まれたら、このワークフローを手動で動かす。マージはユーザーが **Create a merge commit** で行う。
 - 版は、取り込んだ PR が `Closes` で閉じた Issue の Label で決まる（`enhancement` があれば 2 つ目の数字、なければ 3 つ目の数字が上がる）。Issue の Label を正しく付ける。`bump:patch`・`bump:minor` は自動で付くので、手で付けない（付けると版が上がる）。
 - Dependabot の PR は、Issue がなくてよい。`claude.yml` の `actions/checkout` を v5 から上げる PR は取り込まない（理由は `claude.yml` にある）。
